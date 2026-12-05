@@ -111,13 +111,17 @@ response's `address` retains the orchestrator HTTP(S) base URL described above.
 
 `GET /discover-orchestrators` returns cached runner inventories.
 
-After [deduplicating runners](#discovery-http), it filters by exact `app` and GPU
-name (`gpu`). Repeated values match any value within a filter; both filters must
-match when supplied together. `caps` and payment price ceilings do not apply.
+After [deduplicating runners](#discovery-http), the signer matches `app` and GPU
+name (`gpu`) exactly. It matches `orchestrator` against the advertised Ethereum
+address case-insensitively, including the `0x` prefix. A match can use any of a
+filter's repeated values and must satisfy all supplied filters. An `orchestrator`
+filter excludes entries without an address. Empty or invalid values match no
+address.
+`caps` and payment price ceilings do not apply.
 Results contain `address`, matching `runners`, and `last_seen`, the successful
-poll time of the cached source in UTC. At least one usable cached inventory yields
-HTTP 200 (possibly `[]`); none yields 503. Cached results can remain available
-while a source is unreachable.
+poll time of the cached source in UTC. A usable cache with no matches yields HTTP
+200 and `[]`. The signer returns 503 when no usable cache is available. Cached
+results can remain available while a source is unreachable.
 
 Runner details are abbreviated in this example.
 
