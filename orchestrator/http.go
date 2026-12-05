@@ -238,6 +238,7 @@ func headerExcluded(name string, patterns []string) bool {
 	return false
 }
 
+// SetPayment configures the payment engine before the server starts serving.
 func (s *Server) SetPayment(engine *PaymentEngine) {
 	s.payment = engine
 	if engine != nil {

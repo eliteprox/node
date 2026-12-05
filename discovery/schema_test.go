@@ -46,6 +46,9 @@ func TestDiscoverySchema(t *testing.T) {
 	}{
 		{"empty", `[]`, true},
 		{"empty runners", envelope(""), true},
+		{"Ethereum address", `[{"address":"https://orch.example","orchestrator":"0x111111111111111111111111111111111111AbCd","runners":[]}]`, true},
+		{"short Ethereum address", `[{"address":"https://orch.example","orchestrator":"0x1111","runners":[]}]`, false},
+		{"non-string Ethereum address", `[{"address":"https://orch.example","orchestrator":1234,"runners":[]}]`, false},
 		{"metadata", metadata, true},
 		{"metadata with empty runners", `[{"nodes":[],"runners":[]}]`, true},
 		{"minimal runner", envelope(runner), true},

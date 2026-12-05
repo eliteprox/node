@@ -28,7 +28,8 @@ func discoveryResponse(s *Service, query string) *httptest.ResponseRecorder {
 }
 
 func TestSignerDiscovery(t *testing.T) {
-	const advertised = `[{"address":"http://localhost:9000","runners":[{"url":"http://localhost:9000/app","observed_at":"2026-01-01T00:00:00Z","app":"retained","version":"v1","metadata":"model-x","mode":"single-shot","gpu":{"id":"0","name":" H100 ","vram_mb":80000},"capacity":3,"capacity_used":1,"capacity_available":2,"price_info":{"price":10,"price_usd":0.1,"currency":"wei","unit":"fixed"}},{"url":"http://localhost:9000/cpu","observed_at":"2026-01-01T00:00:00Z","app":"cpu","mode":"single-shot","capacity":1,"price_info":{"price":1,"currency":"wei","unit":"fixed"}}]}]`
+	const recipient = "0x111111111111111111111111111111111111AbCd"
+	const advertised = `[{"address":"http://localhost:9000","orchestrator":"` + recipient + `","runners":[{"url":"http://localhost:9000/app","observed_at":"2026-01-01T00:00:00Z","app":"retained","version":"v1","metadata":"model-x","mode":"single-shot","gpu":{"id":"0","name":" H100 ","vram_mb":80000},"capacity":3,"capacity_used":1,"capacity_available":2,"price_info":{"price":10,"price_usd":0.1,"currency":"wei","unit":"fixed"}},{"url":"http://localhost:9000/cpu","observed_at":"2026-01-01T00:00:00Z","app":"cpu","mode":"single-shot","capacity":1,"price_info":{"price":1,"currency":"wei","unit":"fixed"}}]}]`
 	const maxBytes = 3 << 20
 	bodies := map[string]string{
 		"empty": "[]", "good": advertised, "failed": "", "malformed": "not JSON",
@@ -133,6 +134,7 @@ func TestSignerDiscovery(t *testing.T) {
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 			require.Len(t, result, 1)
 			require.Equal(t, expected[0].Address, result[0].Address)
+			require.Equal(t, recipient, result[0].Orchestrator)
 			want := slices.DeleteFunc(slices.Clone(expected[0].Runners), func(r discoveredRunner) bool { return !slices.Contains(test.apps, r.App) })
 			require.Equal(t, want, result[0].Runners, "preserve advertised fields and URLs")
 		})
@@ -225,6 +227,7 @@ func TestSignerDiscoveryFreshnessMerge(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 	require.Len(t, result, 1)
 	require.Equal(t, "https://owner-new.example", result[0].Address)
+	require.NotContains(t, w.Body.String(), `"orchestrator"`)
 	require.Len(t, result[0].Runners, 2)
 	require.Equal(t, 1, result[0].Runners[0].Capacity)
 	require.Equal(t, "2026-01-01T02:00:00.123+01:00", result[0].Runners[0].ObservedAt)

@@ -165,7 +165,7 @@ func (d *Server) Run(ctx context.Context) {
 	d.collector.Run(ctx, d.interval)
 }
 
-func (s *Server) discoveryResponse() []map[string]any {
+func (s *Server) discoveryResponse() []discoveryResponseEntry {
 	nodes := []discoveryNode{}
 	entries := []discoveryEntry{}
 	for _, snapshot := range s.collector.Snapshots() {
@@ -176,15 +176,14 @@ func (s *Server) discoveryResponse() []map[string]any {
 			entries = append(entries, snapshot.Entries...)
 		}
 	}
-	result := []map[string]any{}
+	result := []discoveryResponseEntry{}
 	if len(nodes) > 0 {
-		result = append(result, map[string]any{"nodes": nodes})
+		result = append(result, discoveryResponseEntry{Nodes: nodes})
 	}
 	for _, entry := range discovery.Merge(entries) {
-		if len(entry.Runners) == 0 {
-			continue
+		if len(entry.Runners) > 0 {
+			result = append(result, discoveryResponseEntry{discoveryEntry: &entry})
 		}
-		result = append(result, map[string]any{"address": entry.Address, "runners": entry.Runners})
 	}
 	return result
 }
@@ -277,3 +276,7 @@ func (r discoveryRunner) DiscoveryIdentity() (string, string, string) {
 }
 
 type discoveryEntry = discovery.Entry[discoveryRunner]
+type discoveryResponseEntry struct {
+	*discoveryEntry
+	Nodes []discoveryNode `json:"nodes,omitempty"`
+}

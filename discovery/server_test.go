@@ -59,7 +59,7 @@ func TestDiscoverySourcePolicy(t *testing.T) {
 	s.collector.MaxFailures = 1
 	s.collector.Refresh(t.Context(), false)
 	require.Len(t, s.discoveryResponse(), 3)
-	require.Equal(t, upstream.URL+"/deployment", s.discoveryResponse()[0]["nodes"].([]discoveryNode)[0].URL)
+	require.Equal(t, upstream.URL+"/deployment", s.discoveryResponse()[0].Nodes[0].URL)
 	s.collector.Refresh(t.Context(), false)
 	require.Empty(t, s.discoveryResponse())
 	require.Equal(t, int32(2), calls.Load(), "neither redirects nor advertised nodes may be followed")
@@ -93,17 +93,16 @@ func TestDiscoveryWorkerSchedulingAndCancellation(t *testing.T) {
 				go func() { defer close(done); s.Run(ctx) }()
 				synctest.Wait()
 				result := s.discoveryResponse()
-				metadataEntries := 0
+				wantEntries := 0
 				if flags.nodes {
-					metadataEntries = 1
-					require.Contains(t, result[0], "nodes")
-					require.NotContains(t, result[0], "address")
+					wantEntries++
+					require.Len(t, result[0].Nodes, 1)
+					require.Nil(t, result[0].discoveryEntry)
 				}
 				if flags.runners {
-					require.Len(t, result, 2+metadataEntries)
-				} else {
-					require.Len(t, result, metadataEntries)
+					wantEntries += 2
 				}
+				require.Len(t, result, wantEntries)
 				if !flags.nodes && !flags.runners {
 					<-done
 					require.Zero(t, calls.Load())
@@ -112,9 +111,6 @@ func TestDiscoveryWorkerSchedulingAndCancellation(t *testing.T) {
 				require.Equal(t, int32(1), calls.Load())
 				queried := snapshot().QueriedAt
 				require.False(t, queried.IsZero())
-				if flags.nodes {
-					require.Len(t, s.discoveryResponse()[0]["nodes"], 1)
-				}
 				time.Sleep(5 * time.Minute)
 				synctest.Wait()
 				require.Equal(t, int32(2), calls.Load())
@@ -169,10 +165,10 @@ func TestDiscoveryBoundedConcurrencyAndPartialResults(t *testing.T) {
 		close(slow)
 		synctest.Wait()
 		require.NotEmpty(t, partial)
-		require.Len(t, partial[0]["nodes"], 11, "completed sources are visible while another source stalls")
+		require.Len(t, partial[0].Nodes, 11, "completed sources are visible while another source stalls")
 		require.Equal(t, int32(12), calls.Load())
 		require.LessOrEqual(t, maxActive.Load(), int32(5))
-		require.Len(t, s.discoveryResponse()[0]["nodes"], 12)
+		require.Len(t, s.discoveryResponse()[0].Nodes, 12)
 	})
 }
 
@@ -253,6 +249,7 @@ func TestDiscoveryPreservesWholeRecords(t *testing.T) {
 		require.Len(t, nodes, 3)
 		require.Equal(t, upstream.URL+"/old", nodes[0].URL)
 		require.Equal(t, `"https://orch.example"`, string(result[1]["address"]))
+		require.NotContains(t, result[1], "orchestrator")
 		// Compare raw JSON to retain unknown fields and exact numeric tokens.
 		require.Equal(t, "["+record+"]", string(result[1]["runners"]))
 	}

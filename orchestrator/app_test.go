@@ -182,7 +182,6 @@ func TestPaidHTTPStartup(t *testing.T) {
 				defer store.Close()
 				require.NoError(t, store.StoreWinningTicket(&pm.SignedTicket{Ticket: &pm.Ticket{PayerAddress: recipient, Recipient: recipient, FaceValue: big.NewInt(1000), WinProb: big.NewInt(100), TicketNonce: 1, RecipientRandHash: crypto.Keccak256Hash([]byte("failed ticket")), CreationRound: 1, CreationRoundBlockHash: rpc.State().RoundHash, ParamsExpirationBlock: big.NewInt(0)}, Sig: make([]byte, 65), RecipientRand: big.NewInt(1)}))
 			}
-			releaseDependencies()
 			response, err = client.Get(address + "/external/discovery")
 			require.NoError(t, err)
 			defer response.Body.Close()
@@ -190,6 +189,8 @@ func TestPaidHTTPStartup(t *testing.T) {
 			require.NoError(t, json.NewDecoder(response.Body).Decode(&entries))
 			require.Len(t, entries, 1)
 			require.Equal(t, p.ServiceURL.String(), entries[0].Address)
+			require.Equal(t, recipient.Hex(), entries[0].Orchestrator)
+			releaseDependencies()
 			payer := paymentTestKey(t)
 			request, err := http.NewRequest(http.MethodPost, address+"/external/apps/r/session", nil)
 			require.NoError(t, err)

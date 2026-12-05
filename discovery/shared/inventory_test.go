@@ -66,17 +66,72 @@ func TestDecodeValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestDecodeOrchestrator(t *testing.T) {
+	const recipient = "0x1111111111111111111111111111111111111111"
+	now := time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC)
+	for _, test := range []struct{ name, value, want string }{
+		{"valid address", `"` + recipient + `"`, recipient},
+		{"short address", `"0x1111"`, ""},
+		{"non-string address", `1234`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := fmt.Sprintf(`[{"address":"https://orch.example","orchestrator":%s,"runners":[%s]}]`, test.value, candidate(now.Format(time.RFC3339Nano)))
+			entries, err := Decode[record]([]byte(body), now)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			require.Len(t, entries[0].Runners, 1)
+			require.Equal(t, test.want, entries[0].Orchestrator)
+		})
+	}
+}
+
 func TestMergePreservesFreshestWholeRecord(t *testing.T) {
 	old := record{"https://r.example", "old", "2026-01-01T00:00:00Z", 4}
 	newest := record{old.URL, "new", "2026-01-01T02:00:00.123+01:00", 1}
 	tie := newest
 	tie.App = "tie"
-	entries := []Entry[record]{{"https://a.example", []record{old}}, {"https://b.example", []record{newest}}, {"https://a.example", []record{tie, {"https://other.example", "other", old.Observed, 2}}}}
+	const recipient = "0x1111111111111111111111111111111111111111"
+	entries := []Entry[record]{
+		{Address: "https://a.example", Runners: []record{old}},
+		{Address: "https://b.example", Runners: []record{newest}},
+		{Address: "https://a.example", Orchestrator: recipient, Runners: []record{tie, {"https://other.example", "other", old.Observed, 2}}},
+		{Address: "https://a.example", Orchestrator: "0x2222222222222222222222222222222222222222", Runners: []record{{"https://third.example", "third", old.Observed, 3}}},
+	}
 	merged := Merge(entries)
 	require.Len(t, merged, 2)
 	require.Equal(t, "https://a.example", merged[0].Address)
+	require.Equal(t, recipient, merged[0].Orchestrator)
+	require.Empty(t, merged[1].Orchestrator)
+	require.Len(t, merged[0].Runners, 2)
 	require.Equal(t, "https://other.example", merged[0].Runners[0].URL)
 	require.Equal(t, []record{newest}, merged[1].Runners)
 	// A second forwarding step preserves the original text and ownership.
 	require.Equal(t, merged, Merge(merged))
+}
+
+func TestMergeRecipientFollowsNewestRunner(t *testing.T) {
+	const address = "https://orch.example"
+	const oldRecipient = "0x1111111111111111111111111111111111111111"
+	const newRecipient = "0x2222222222222222222222222222222222222222"
+	old := record{"https://r.example", "test", "2026-01-01T00:00:00Z", 1}
+	fresh := record{old.URL, old.App, "2026-01-01T01:00:00Z", 1}
+	other := record{"https://other.example", old.App, old.Observed, 1}
+	for _, test := range []struct {
+		name, recipient string
+		oldRunners      []record
+	}{
+		{"recipient changes", newRecipient, []record{old}},
+		{"new inventory omits recipient", "", []record{old, other}},
+		{"older runner also wins", newRecipient, []record{old, other}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			merged := Merge([]Entry[record]{
+				{Address: address, Orchestrator: oldRecipient, Runners: test.oldRunners},
+				{Address: address, Orchestrator: test.recipient, Runners: []record{fresh}},
+			})
+			require.Len(t, merged, 1)
+			require.Contains(t, merged[0].Runners, fresh)
+			require.Equal(t, test.recipient, merged[0].Orchestrator)
+		})
+	}
 }

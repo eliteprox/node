@@ -246,9 +246,8 @@ func (r discoveredRunner) DiscoveryIdentity() (string, string, string) {
 }
 
 type discoveredOrchestrator struct {
-	Address  string             `json:"address"`
-	Runners  []discoveredRunner `json:"runners"`
-	LastSeen time.Time          `json:"last_seen"`
+	discovery.Entry[discoveredRunner]
+	LastSeen time.Time `json:"last_seen"`
 }
 
 func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +291,8 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 			filtered = append(filtered, runner)
 		}
 		if len(filtered) > 0 {
-			result = append(result, discoveredOrchestrator{Address: entry.Address, Runners: filtered, LastSeen: observations[entry.Address]})
+			entry.Runners = filtered
+			result = append(result, discoveredOrchestrator{Entry: entry, LastSeen: observations[entry.Address]})
 		}
 	}
 

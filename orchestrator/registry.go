@@ -625,7 +625,10 @@ type discoveryEntry = discovery.Entry[discoveryRunner]
 func (r *Registry) Discovery() []discoveryEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	result := []discoveryRunner{}
+	entry := discoveryEntry{Address: r.service, Runners: []discoveryRunner{}}
+	if r.server != nil && r.server.payment != nil {
+		entry.Orchestrator = r.server.payment.recipient.Hex()
+	}
 	observed := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, id := range slices.Sorted(maps.Keys(r.apps)) {
 		item := r.apps[id]
@@ -633,9 +636,9 @@ func (r *Registry) Discovery() []discoveryEntry {
 			continue
 		}
 		available := max(0, item.Capacity-len(item.Sessions))
-		result = append(result, discoveryRunner{ObservedAt: observed, URL: r.discoveryURL(id, item), App: item.App, Version: item.Version, Metadata: item.Metadata, GPU: item.GPU, Mode: item.Mode, Capacity: item.Capacity, CapacityUsed: len(item.Sessions), CapacityAvailable: available, PriceInfo: item.PriceInfo})
+		entry.Runners = append(entry.Runners, discoveryRunner{ObservedAt: observed, URL: r.discoveryURL(id, item), App: item.App, Version: item.Version, Metadata: item.Metadata, GPU: item.GPU, Mode: item.Mode, Capacity: item.Capacity, CapacityUsed: len(item.Sessions), CapacityAvailable: available, PriceInfo: item.PriceInfo})
 	}
-	return []discoveryEntry{{Address: r.service, Runners: result}}
+	return []discoveryEntry{entry}
 }
 
 // Admission depends on readiness; admitted sessions depend only on liveness.
