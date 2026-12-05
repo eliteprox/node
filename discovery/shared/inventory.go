@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/livepeer/node/destination"
@@ -66,7 +67,7 @@ func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 		if err != nil || ValidateURL(address) != nil {
 			continue
 		}
-		out := Entry[R]{Address: entry.Address, Runners: make([]R, 0, len(entry.Runners))}
+		out := Entry[R]{Address: strings.TrimSuffix(entry.Address, "#"), Runners: make([]R, 0, len(entry.Runners))}
 		for _, raw := range entry.Runners {
 			var runner R
 			if json.Unmarshal(raw, &runner) != nil {
