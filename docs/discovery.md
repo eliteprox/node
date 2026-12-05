@@ -28,7 +28,7 @@ Duplicate URLs are skipped. Private sources require
 returned node metadata are not followed.
 
 Refreshes run at startup and every `RefreshInterval` (default `5m`), with at most
-five concurrent requests, a three-second timeout, and a 1 MiB limit per response.
+five concurrent requests, a three-second timeout, and a 3 MiB limit per response.
 HTTPS uses system trust. A successful response replaces that source's inventory,
 including when empty. Failures retain the cached inventory and last successful
 query time until `MaxFailedRefreshes` consecutive failures (default `6`). Set `0`
@@ -54,7 +54,7 @@ discovery has no public identity of its own. See the
 rules. `AdvertiseNodes` and `AdvertiseRunners` default to `true`; disabling either
 omits the metadata entry or runner entries, respectively. Disabling both returns
 `[]` and stops collection. Oversized responses are served with a warning, but
-signers reject responses larger than 1 MiB.
+signers reject responses larger than 3 MiB.
 
 The metrics listener defaults to `127.0.0.1:8940` and serves `/healthz`,
 `/readyz`, and `/metrics`, including source health, cached inventory, refresh
