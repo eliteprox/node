@@ -24,3 +24,15 @@ func TestConvertRunnerPrice(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertTokenPrices(t *testing.T) {
+	// 1 USD per million at 1e6 wei per USD is exactly 1 wei per token.
+	input, output, err := ConvertTokenPrices("1", "4.5", big.NewRat(1_000_000, 1))
+	require.NoError(t, err)
+	require.Equal(t, "1", input.String())
+	require.Equal(t, "5", output.String())
+	_, _, err = ConvertTokenPrices("0", "1", big.NewRat(1, 1))
+	require.Error(t, err)
+	_, _, err = ConvertTokenPrices("1", "1", nil)
+	require.Error(t, err)
+}

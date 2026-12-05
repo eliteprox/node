@@ -39,6 +39,8 @@ type paymentUsage struct {
 	PreviousTime time.Time
 	BillableSecs float64
 	NumTickets   int
+	InputTokens  int64
+	OutputTokens int64
 }
 
 type paymentState struct {
@@ -56,6 +58,10 @@ type paymentState struct {
 	FeeUSD               *string
 	InitialPricePerUnit  int64
 	InitialPixelsPerUnit int64
+	InitialInputWei      int64
+	InitialOutputWei     int64
+	InputTokens          int64
+	OutputTokens         int64
 	Type                 string
 	SequenceNumber       uint64
 	AuthID               string
@@ -63,7 +69,10 @@ type paymentState struct {
 }
 
 func (s *Service) preparePayment(ctx context.Context, paymentType, manifest string, info wire.OrchestratorInfo, state paymentState, oldSequence int64, now time.Time) (draftPayment, error) {
-	if s.key == nil || (paymentType != "live" && paymentType != "fixed") || manifest == "" || oldSequence < -1 || oldSequence == math.MaxInt64 || info.Price.PricePerUnit <= 0 || info.Price.UnitsPerPrice <= 0 {
+	if s.key == nil || (paymentType != "live" && paymentType != "fixed" && paymentType != "tokens") || manifest == "" || oldSequence < -1 || oldSequence == math.MaxInt64 || info.Price.PricePerUnit <= 0 || info.Price.UnitsPerPrice <= 0 {
+		return draftPayment{}, invalid("invalid remote payment request")
+	}
+	if paymentType == "tokens" && (info.TokenPrice.InputWeiPerToken <= 0 || info.TokenPrice.OutputWeiPerToken <= 0 || state.InputTokens < 0 || state.OutputTokens < 0 || state.InputTokens == 0 && state.OutputTokens == 0) {
 		return draftPayment{}, invalid("invalid remote payment request")
 	}
 	now = now.UTC()
@@ -84,7 +93,17 @@ func (s *Service) preparePayment(ctx context.Context, paymentType, manifest stri
 			return draftPayment{}, invalid("payment interval exceeds one hour")
 		}
 	}
-	fee := new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(info.Price.PricePerUnit), big.NewInt(seconds)), big.NewInt(info.Price.UnitsPerPrice))
+	var fee *big.Rat
+	if paymentType == "tokens" {
+		seconds = 0
+		billableSecs = 0
+		fee = new(big.Rat).Add(
+			new(big.Rat).Mul(big.NewRat(info.TokenPrice.InputWeiPerToken, 1), big.NewRat(state.InputTokens, 1)),
+			new(big.Rat).Mul(big.NewRat(info.TokenPrice.OutputWeiPerToken, 1), big.NewRat(state.OutputTokens, 1)),
+		)
+	} else {
+		fee = new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(info.Price.PricePerUnit), big.NewInt(seconds)), big.NewInt(info.Price.UnitsPerPrice))
+	}
 	balance := new(big.Rat)
 	if state.Balance != "" {
 		if _, ok := balance.SetString(state.Balance); !ok {
@@ -142,7 +161,7 @@ func (s *Service) preparePayment(ctx context.Context, paymentType, manifest stri
 	wireParams.Seed = slices.Clone(wireParams.Seed)
 	wireParams.ExpirationBlock = slices.Clone(wireParams.ExpirationBlock)
 	wireParams.Expiration.CreationRoundBlockHash = slices.Clone(wireParams.Expiration.CreationRoundBlockHash)
-	message := wire.Payment{TicketParams: wireParams, PayerAddress: s.key.Address().Bytes(), Expiration: wireParams.Expiration, ExpectedPrice: info.Price}
+	message := wire.Payment{TicketParams: wireParams, PayerAddress: s.key.Address().Bytes(), Expiration: wireParams.Expiration, ExpectedPrice: info.Price, ExpectedTokenPrice: info.TokenPrice}
 	segHash := crypto.Keccak256(nil)
 	auth := info.Auth
 	auth.Token = slices.Clone(auth.Token)
@@ -152,7 +171,7 @@ func (s *Service) preparePayment(ctx context.Context, paymentType, manifest stri
 	state.LastUpdate = now
 	state.SequenceNumber = uint64(oldSequence + 1)
 	return draftPayment{batch: batch, payment: message, segment: segment, State: state, snapshot: funds.Snapshot,
-		Usage: paymentUsage{Fee: fee, Balance: remaining, PreviousTime: previous, BillableSecs: billableSecs, NumTickets: count}}, nil
+		Usage: paymentUsage{Fee: fee, Balance: remaining, PreviousTime: previous, BillableSecs: billableSecs, NumTickets: count, InputTokens: state.InputTokens, OutputTokens: state.OutputTokens}}, nil
 }
 
 // Sign adds signatures to the exact payment prepared before authorization.

@@ -29,6 +29,7 @@ type PaymentEngine struct {
 	identity      func(string, string) observability.Identity
 	registration  func(string) *appLifetime
 	mu            sync.Mutex
+	credit        sync.Cond
 	store         *RedeemerDB
 	chain         pm.PaymentChain
 	recipient     ethcommon.Address
@@ -49,12 +50,17 @@ type paymentSession struct {
 	registration *appLifetime
 	appID        string
 	payer        ethcommon.Address
-	price        wire.PriceInfo
-	unit         string
-	info         []byte
-	balance      *big.Rat
-	lastCharge   time.Time
-	updated      time.Time
+	price         wire.PriceInfo
+	tokens        wire.TokenPrice
+	unit          string
+	info          []byte
+	balance       *big.Rat
+	waiting       *big.Rat
+	inputCharged  int64
+	outputCharged int64
+	generation    uint64
+	lastCharge    time.Time
+	updated       time.Time
 }
 
 func NewPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcommon.Address, faceValue, winProb *big.Int) (*PaymentEngine, error) {
@@ -62,6 +68,7 @@ func NewPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcom
 		return nil, errors.New("invalid payment engine configuration")
 	}
 	e := &PaymentEngine{store: store, chain: chain, recipient: recipient, faceValue: new(big.Int).Set(faceValue), winProb: new(big.Int).Set(winProb), sessions: make(map[string]*paymentSession), ticketNonces: make(map[string]*recipientNonces), lastSeenBlock: new(big.Int)}
+	e.credit.L = &e.mu
 	// Port of Yondon Fu's go-livepeer/pm.NewRecipient: a fresh 256-bit HMAC
 	// key per recipient lifetime. AuthToken has its own independent key.
 	rand.Read(e.secret[:])
@@ -83,18 +90,25 @@ func (e *PaymentEngine) MakeChallenge(ctx context.Context, appID, manifest strin
 	if e.registration != nil {
 		registration = e.registration(appID)
 	}
-	return e.makeAppChallenge(ctx, appID, manifest, payer, price, unit, service, registration)
+	return e.makeAppChallenge(ctx, appID, manifest, payer, price, unit, wire.TokenPrice{}, service, registration)
 }
 
-func (e *PaymentEngine) makeAppChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime) (challenge Challenge, result error) {
+func (e *PaymentEngine) makeAppChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit string, tokens wire.TokenPrice, service string, registration *appLifetime) (challenge Challenge, result error) {
 	labels := e.paymentLabels(appID, manifest)
 	defer func() { e.recordPayment("challenge", result, labels) }()
 	defer e.observeDuration("challenge", time.Now(), labels)
-	return e.makeChallenge(ctx, appID, manifest, payer, price, unit, service, registration)
+	return e.makeChallenge(ctx, appID, manifest, payer, price, unit, tokens, service, registration)
 }
 
-func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime) (Challenge, error) {
-	if appID == "" || manifest == "" || payer == (ethcommon.Address{}) || price <= 0 || (unit != "seconds" && unit != "fixed") {
+func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit string, tokens wire.TokenPrice, service string, registration *appLifetime) (Challenge, error) {
+	tokenSession := unit == "tokens"
+	if appID == "" || manifest == "" || payer == (ethcommon.Address{}) || price <= 0 || (unit != "seconds" && unit != "fixed" && !tokenSession) {
+		return Challenge{}, errors.New("invalid payment challenge scope")
+	}
+	if tokenSession && (price != 1 || tokens.InputWeiPerToken <= 0 || tokens.OutputWeiPerToken <= 0) {
+		return Challenge{}, errors.New("invalid payment challenge scope")
+	}
+	if !tokenSession && !tokens.IsZero() {
 		return Challenge{}, errors.New("invalid payment challenge scope")
 	}
 	snapshot, err := e.chain.Snapshot(ctx)
@@ -119,9 +133,9 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 	priceInfo := wire.PriceInfo{PricePerUnit: price, UnitsPerPrice: 1}
 	expiration := &pm.TicketExpirationParams{CreationRound: snapshot.Round.Int64(), CreationRoundBlockHash: snapshot.RoundHash}
 	expiresAtBlock := new(big.Int).Add(snapshot.Block, big.NewInt(40))
-	recipientRand := e.recipientRand(new(big.Int).SetBytes(seed), payer, e.faceValue, e.winProb, expiresAtBlock, big.NewRat(price, 1), expiration)
+	recipientRand := e.recipientRandPriced(new(big.Int).SetBytes(seed), payer, e.faceValue, e.winProb, expiresAtBlock, big.NewRat(price, 1), expiration, tokens)
 	randHash := crypto.Keccak256Hash(ethcommon.LeftPadBytes(recipientRand.Bytes(), 32))
-	info := wire.OrchestratorInfo{Transcoder: service, Address: e.recipient.Bytes(), Price: priceInfo,
+	info := wire.OrchestratorInfo{Transcoder: service, Address: e.recipient.Bytes(), Price: priceInfo, TokenPrice: tokens,
 		TicketParams: wire.TicketParams{Recipient: e.recipient.Bytes(), FaceValue: e.faceValue.Bytes(), WinProb: e.winProb.Bytes(), RecipientRandHash: randHash.Bytes(), Seed: seed, ExpirationBlock: expiresAtBlock.Bytes(), Expiration: wire.ExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: expiration.CreationRoundBlockHash.Bytes()}},
 		Auth:         e.authToken(manifest, time.Now().Add(time.Hour).Unix())}
 	encoded := wire.EncodeOrchestratorInfo(info)
@@ -137,9 +151,9 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 		if len(e.sessions) >= 100000 {
 			return Challenge{}, errPaymentSessionCapacity
 		}
-		current = &paymentSession{appID: appID, registration: registration, payer: payer, price: priceInfo, unit: unit, balance: new(big.Rat)}
+		current = &paymentSession{appID: appID, registration: registration, payer: payer, price: priceInfo, tokens: tokens, unit: unit, balance: new(big.Rat)}
 		e.sessions[manifest] = current
-	} else if current.appID != appID || current.registration != registration || current.payer != payer || current.price != priceInfo || current.unit != unit {
+	} else if current.appID != appID || current.registration != registration || current.payer != payer || current.price != priceInfo || current.tokens != tokens || current.unit != unit {
 		return Challenge{}, errors.New("payment session scope conflict")
 	}
 	current.info, current.updated = encoded, time.Now()
@@ -180,12 +194,12 @@ func (e *PaymentEngine) RefreshChallenge(ctx context.Context, manifest string, p
 		e.mu.Unlock()
 		return Challenge{}, ErrMissingChallenge
 	}
-	appID, expectedPayer, price, unit, registration := current.appID, current.payer, current.price, current.unit, current.registration
+	appID, expectedPayer, price, tokens, unit, registration := current.appID, current.payer, current.price, current.tokens, current.unit, current.registration
 	e.mu.Unlock()
 	if payer != expectedPayer {
 		return Challenge{}, ErrInvalidPayment
 	}
-	return e.makeChallenge(ctx, appID, manifest, payer, price.PricePerUnit, unit, service, registration)
+	return e.makeChallenge(ctx, appID, manifest, payer, price.PricePerUnit, unit, tokens, service, registration)
 }
 
 func ManifestFromSegment(header string) (string, error) {
@@ -245,10 +259,10 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		e.mu.Unlock()
 		return ethcommon.Address{}, nil, ErrMissingChallenge
 	}
-	appMatches, payerMatches, price := session.appID == appID, session.payer == payer, session.price
+	appMatches, payerMatches, price, tokens := session.appID == appID, session.payer == payer, session.price, session.tokens
 	e.mu.Unlock()
 	params, recipientRand, err := e.authenticatePayment(payment, segment.Auth)
-	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || len(payment.PayerParams) == 0 || len(payment.PayerParams) > 100 {
+	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || payment.ExpectedTokenPrice != tokens || len(payment.PayerParams) == 0 || len(payment.PayerParams) > 100 {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	flatten := append([]byte(manifest), make([]byte, 32)...)
@@ -346,6 +360,8 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	}
 	e.nonceCount += len(batchNonces)
 	session.balance, session.updated = balance, time.Now()
+	session.generation++
+	e.credit.Broadcast()
 	return payer, new(big.Rat).Set(balance), nil
 }
 
@@ -365,6 +381,10 @@ func (e *PaymentEngine) Charge(ctx context.Context, manifest string, now time.Ti
 	current := e.sessions[manifest]
 	if current == nil {
 		return ErrMissingChallenge
+	}
+	if current.unit == "tokens" {
+		observe = false
+		return nil
 	}
 	units := int64(0)
 	if current.unit == "fixed" {
@@ -405,6 +425,123 @@ func (e *PaymentEngine) Charge(ctx context.Context, manifest string, now time.Ti
 	return nil
 }
 
+// ChargeTokens debits a tokens session for newly observed input and output
+// tokens. A short balance sets the amount still required and debits nothing.
+func (e *PaymentEngine) ChargeTokens(manifest string, inputTokens, outputTokens int64) error {
+	if inputTokens < 0 || outputTokens < 0 {
+		return ErrInvalidPayment
+	}
+	if inputTokens == 0 && outputTokens == 0 {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current := e.sessions[manifest]
+	if current == nil || current.unit != "tokens" {
+		return ErrMissingChallenge
+	}
+	fee := new(big.Rat).Add(
+		new(big.Rat).Mul(big.NewRat(current.tokens.InputWeiPerToken, 1), big.NewRat(inputTokens, 1)),
+		new(big.Rat).Mul(big.NewRat(current.tokens.OutputWeiPerToken, 1), big.NewRat(outputTokens, 1)),
+	)
+	if current.balance.Cmp(fee) < 0 {
+		current.waiting = new(big.Rat).Sub(fee, current.balance)
+		return ErrInsufficientBalance
+	}
+	current.waiting = nil
+	current.balance.Sub(current.balance, fee)
+	current.inputCharged += inputTokens
+	current.outputCharged += outputTokens
+	current.updated = time.Now()
+	if e.metrics != nil {
+		labels := e.paymentLabels(current.appID, manifest)
+		e.metrics.Add("payment_charge_eth_total", observability.ETH(fee), labels)
+		if inputTokens > 0 {
+			e.metrics.Add("payment_billed_tokens_total", float64(inputTokens), labels.With("kind", "input"))
+		}
+		if outputTokens > 0 {
+			e.metrics.Add("payment_billed_tokens_total", float64(outputTokens), labels.With("kind", "output"))
+		}
+	}
+	return nil
+}
+
+// TokenMeter is the session balance a gateway reads while a stream is open.
+type TokenMeter struct {
+	BalanceWei   string `json:"balance_wei"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	WaitingWei   string `json:"waiting_wei"`
+}
+
+func (e *PaymentEngine) TokenMeter(manifest string) (TokenMeter, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current := e.sessions[manifest]
+	if current == nil || current.unit != "tokens" {
+		return TokenMeter{}, ErrMissingChallenge
+	}
+	waiting := "0"
+	if current.waiting != nil {
+		waiting = current.waiting.FloatString(0)
+	}
+	return TokenMeter{BalanceWei: current.balance.FloatString(0), InputTokens: current.inputCharged, OutputTokens: current.outputCharged, WaitingWei: waiting}, nil
+}
+
+// WaitForCredit blocks until the session is credited past seen, or the context ends.
+// seen is the generation returned by the previous wait; zero waits for the first credit
+// only when one has not already been recorded.
+func (e *PaymentEngine) WaitForCredit(ctx context.Context, manifest string, seen uint64) (uint64, error) {
+	stop := context.AfterFunc(ctx, func() {
+		e.mu.Lock()
+		e.credit.Broadcast()
+		e.mu.Unlock()
+	})
+	defer stop()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for {
+		if err := ctx.Err(); err != nil {
+			return seen, err
+		}
+		current := e.sessions[manifest]
+		if current == nil {
+			return seen, ErrMissingChallenge
+		}
+		if current.generation != seen {
+			return current.generation, nil
+		}
+		e.credit.Wait()
+	}
+}
+
+// AuthorizeSegment checks that the payer of this session signed the segment.
+func (e *PaymentEngine) AuthorizeSegment(manifest, segmentHeader string) error {
+	data, err := base64.StdEncoding.DecodeString(segmentHeader)
+	if err != nil {
+		return ErrInvalidPayment
+	}
+	segment, err := wire.DecodeSegData(data)
+	if err != nil || segment.Auth.SessionID != manifest || string(segment.ManifestID) != manifest || len(segment.Signature) != 65 || len(segment.Hash) != 32 {
+		return ErrInvalidPayment
+	}
+	e.mu.Lock()
+	current := e.sessions[manifest]
+	e.mu.Unlock()
+	if current == nil {
+		return ErrMissingChallenge
+	}
+	if time.Now().Unix() > segment.Auth.Expiration || !hmac.Equal(segment.Auth.Token, e.authToken(segment.Auth.SessionID, segment.Auth.Expiration).Token) {
+		return ErrInvalidPayment
+	}
+	flatten := append([]byte(manifest), make([]byte, 32)...)
+	flatten = append(flatten, segment.Hash...)
+	if !(pm.DefaultSigVerifier{}).Verify(current.payer, crypto.Keccak256(flatten), segment.Signature) {
+		return ErrInvalidPayment
+	}
+	return nil
+}
+
 func (e *PaymentEngine) Balance(manifest string) (*big.Rat, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -430,7 +567,14 @@ func (e *PaymentEngine) challengeQuote(appID, manifest string) (appQuote, error)
 	if current == nil || current.appID != appID {
 		return appQuote{}, ErrMissingChallenge
 	}
-	return appQuote{priceInfo: priceInfo{Price: json.Number(strconv.FormatInt(current.price.PricePerUnit, 10)), Currency: "wei", Unit: current.unit}, registration: current.registration}, nil
+	quote := priceInfo{Price: json.Number(strconv.FormatInt(current.price.PricePerUnit, 10)), Currency: "wei", Unit: current.unit}
+	if current.unit == "tokens" {
+		quote.Prices = map[string]json.Number{
+			"input_tokens":  json.Number(strconv.FormatInt(current.tokens.InputWeiPerToken, 10)),
+			"output_tokens": json.Number(strconv.FormatInt(current.tokens.OutputWeiPerToken, 10)),
+		}
+	}
+	return appQuote{priceInfo: quote, registration: current.registration}, nil
 }
 
 // authenticatePayment reconstructs the PM commitment from the supplied fields,
@@ -458,7 +602,7 @@ func (e *PaymentEngine) authenticatePayment(payment wire.Payment, auth wire.Auth
 	if params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 {
 		return pm.TicketParams{}, nil, ErrInvalidPayment
 	}
-	recipientRand := e.recipientRand(params.Seed, ethcommon.BytesToAddress(payment.PayerAddress), params.FaceValue, params.WinProb, params.ExpirationBlock, big.NewRat(payment.ExpectedPrice.PricePerUnit, payment.ExpectedPrice.UnitsPerPrice), params.ExpirationParams)
+	recipientRand := e.recipientRandPriced(params.Seed, ethcommon.BytesToAddress(payment.PayerAddress), params.FaceValue, params.WinProb, params.ExpirationBlock, big.NewRat(payment.ExpectedPrice.PricePerUnit, payment.ExpectedPrice.UnitsPerPrice), params.ExpirationParams, payment.ExpectedTokenPrice)
 	if crypto.Keccak256Hash(ethcommon.LeftPadBytes(recipientRand.Bytes(), 32)) != params.RecipientRandHash {
 		return pm.TicketParams{}, nil, ErrInvalidPayment
 	}

@@ -272,6 +272,25 @@ func TestPaidRequestCachedRPCBudget(t *testing.T) {
 	require.Equal(t, before, p.rpc.Stats().RoundTrips, "new manifests for a known payer read memory")
 }
 
+func TestTokenPaymentUsesTheFrozenPair(t *testing.T) {
+	s, info := testService(t)
+	info.Price = wire.PriceInfo{PricePerUnit: 1, UnitsPerPrice: 1}
+	info.TokenPrice = wire.TokenPrice{InputWeiPerToken: 2, OutputWeiPerToken: 5}
+	state := paymentState{InputTokens: 3, OutputTokens: 4}
+	draft, err := s.preparePayment(t.Context(), "tokens", info.Auth.SessionID, info, state, -1, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, "26", draft.Usage.Fee.RatString())
+	require.Equal(t, int64(3), draft.Usage.InputTokens)
+	require.Equal(t, int64(4), draft.Usage.OutputTokens)
+	require.Zero(t, draft.Usage.BillableSecs)
+	err = s.pricePolicy.checkTokens(info.TokenPrice, 3, 4)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "token price ceiling is not configured")
+	require.NoError(t, s.pricePolicy.setTokenCeilings(big.NewRat(2_000_000, 1), big.NewRat(5_000_000, 1), big.NewRat(26, 1)))
+	require.NoError(t, s.pricePolicy.checkTokens(info.TokenPrice, 3, 4))
+	require.Error(t, s.pricePolicy.checkTokens(wire.TokenPrice{InputWeiPerToken: 4, OutputWeiPerToken: 5}, 3, 4))
+}
+
 // Adapted from Mike Zupper's BlueClawNetwork/livepeer-node signer/payment_test.go,
 // a4fe74293a04937c5c5514b1a3706718a502eba0 (MIT; see LICENSE).
 func (p *paidPath) request(t *testing.T, ctx context.Context, manifest string) {

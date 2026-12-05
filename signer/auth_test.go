@@ -65,7 +65,7 @@ func TestAuthWebhookCachePriceAndIdentity(t *testing.T) {
 	state.AuthExpiry = time.Now().Add(-time.Minute).Unix()
 	expired := httptest.NewRequest("POST", "/generate-live-payment", nil)
 	expired.Header.Set("Signer-Auth-Id", "bob")
-	require.NoError(t, s.authorizePayment(expired, paymentRequest{Type: "fixed"}, info.Price, &state))
+	require.NoError(t, s.authorizePayment(expired, paymentRequest{Type: "fixed"}, info.Price, wire.TokenPrice{}, &state))
 	require.Equal(t, "alice", state.AuthID, "webhook identity takes precedence over the request header")
 	require.Equal(t, int32(2), calls.Load(), "expired authorization must call the webhook again")
 	// Identity checks apply to signed state on any replica.
@@ -96,7 +96,7 @@ func TestAuthWebhookCachePriceAndIdentity(t *testing.T) {
 	conflicting := state
 	conflicting.AuthID, conflicting.AuthExpiry = "bob", 0
 	var mismatch paymentFailure
-	require.ErrorAs(t, s.authorizePayment(httptest.NewRequest("POST", "/generate-live-payment", nil), paymentRequest{Type: "fixed"}, info.Price, &conflicting), &mismatch)
+	require.ErrorAs(t, s.authorizePayment(httptest.NewRequest("POST", "/generate-live-payment", nil), paymentRequest{Type: "fixed"}, info.Price, wire.TokenPrice{}, &conflicting), &mismatch)
 	require.Equal(t, 403, mismatch.status)
 }
 

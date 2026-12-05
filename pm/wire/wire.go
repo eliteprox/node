@@ -4,6 +4,10 @@
 // The retained schemas come from livepeer/go-livepeer/net/lp_rpc.proto at
 // bd645a09266833fb859053445d9ac85846330756, authored by Josh Allmann,
 // Yondon Fu, Nico Vergauwen, and Angie Ramirez. This codec is implemented here.
+//
+// Field 1001 on OrchestratorInfo and Payment carries TokenPrice (input and
+// output wei per token). It is outside the legacy field set, so codecs that
+// do not know it skip the field and keep the seconds and fixed envelopes.
 package wire
 
 import (
@@ -16,9 +20,19 @@ import (
 
 const maxEnvelope = 1 << 20
 
+// tokenPriceField is OrchestratorInfo and Payment field 1001.
+const tokenPriceField protowire.Number = 1001
+
 type PriceInfo struct {
 	PricePerUnit  int64
 	UnitsPerPrice int64 // Legacy field name: pixelsPerUnit; live/fixed use one billable unit.
+}
+
+// TokenPrice is wei per token. For a tokens session PriceInfo is {1, 1}:
+// ticket fees are whole wei, and these two rates are the billable prices.
+type TokenPrice struct {
+	InputWeiPerToken  int64
+	OutputWeiPerToken int64
 }
 
 type ExpirationParams struct {
@@ -43,6 +57,7 @@ type OrchestratorInfo struct {
 	Price        PriceInfo
 	Address      []byte
 	Auth         AuthToken
+	TokenPrice   TokenPrice
 }
 
 type TicketPayerParams struct {
@@ -54,8 +69,9 @@ type Payment struct {
 	TicketParams  TicketParams
 	PayerAddress  []byte
 	Expiration    ExpirationParams
-	PayerParams   []TicketPayerParams
-	ExpectedPrice PriceInfo
+	PayerParams        []TicketPayerParams
+	ExpectedPrice      PriceInfo
+	ExpectedTokenPrice TokenPrice
 }
 
 type SegData struct {
@@ -125,6 +141,37 @@ func (p *PriceInfo) decode(data []byte) error {
 }
 func EncodePrice(p PriceInfo) []byte {
 	return append(intField(1, uint64(p.PricePerUnit)), intField(2, uint64(p.UnitsPerPrice))...)
+}
+
+func DecodeTokenPrice(data []byte) (TokenPrice, error) {
+	var p TokenPrice
+	err := p.decode(data)
+	return p, err
+}
+
+func (p *TokenPrice) decode(data []byte) error {
+	return each(data, func(n protowire.Number, typ protowire.Type, _ []byte, v uint64) error {
+		if n != 1 && n != 2 || typ != protowire.VarintType {
+			return nil
+		}
+		if v > math.MaxInt64 {
+			return errors.New("token price exceeds int64")
+		}
+		if n == 1 {
+			p.InputWeiPerToken = int64(v)
+		} else {
+			p.OutputWeiPerToken = int64(v)
+		}
+		return nil
+	})
+}
+
+func EncodeTokenPrice(p TokenPrice) []byte {
+	return append(intField(1, uint64(p.InputWeiPerToken)), intField(2, uint64(p.OutputWeiPerToken))...)
+}
+
+func (p TokenPrice) IsZero() bool {
+	return p.InputWeiPerToken == 0 && p.OutputWeiPerToken == 0
 }
 
 func DecodeExpiration(data []byte) (ExpirationParams, error) {
@@ -238,7 +285,7 @@ func DecodeOrchestratorInfo(data []byte) (OrchestratorInfo, error) {
 
 func (o *OrchestratorInfo) decode(data []byte) error {
 	return each(data, func(n protowire.Number, typ protowire.Type, b []byte, _ uint64) error {
-		if n < 1 || n > 6 || n == 5 {
+		if n != tokenPriceField && (n < 1 || n > 6 || n == 5) {
 			return nil
 		}
 		if typ != protowire.BytesType {
@@ -258,6 +305,8 @@ func (o *OrchestratorInfo) decode(data []byte) error {
 			o.Address = append([]byte(nil), b...)
 		case 6:
 			return o.Auth.decode(b)
+		case tokenPriceField:
+			return o.TokenPrice.decode(b)
 		}
 		return nil
 	})
@@ -268,7 +317,11 @@ func EncodeOrchestratorInfo(o OrchestratorInfo) []byte {
 	out = append(out, bytesField(2, EncodeTicketParams(o.TicketParams))...)
 	out = append(out, bytesField(3, EncodePrice(o.Price))...)
 	out = append(out, bytesField(4, o.Address)...)
-	return append(out, bytesField(6, EncodeAuthToken(o.Auth))...)
+	out = append(out, bytesField(6, EncodeAuthToken(o.Auth))...)
+	if !o.TokenPrice.IsZero() {
+		out = append(out, bytesField(tokenPriceField, EncodeTokenPrice(o.TokenPrice))...)
+	}
+	return out
 }
 
 func DecodePayment(data []byte) (Payment, error) {
@@ -279,7 +332,7 @@ func DecodePayment(data []byte) (Payment, error) {
 
 func (p *Payment) decode(data []byte) error {
 	return each(data, func(n protowire.Number, typ protowire.Type, b []byte, _ uint64) error {
-		if n < 1 || n > 5 {
+		if n != tokenPriceField && (n < 1 || n > 5) {
 			return nil
 		}
 		if typ != protowire.BytesType {
@@ -318,6 +371,8 @@ func (p *Payment) decode(data []byte) error {
 			p.PayerParams = append(p.PayerParams, sp)
 		case 5:
 			return p.ExpectedPrice.decode(b)
+		case tokenPriceField:
+			return p.ExpectedTokenPrice.decode(b)
 		}
 		return nil
 	})
@@ -331,7 +386,11 @@ func EncodePayment(p Payment) []byte {
 		b := append(intField(1, uint64(sp.TicketNonce)), bytesField(2, sp.Sig)...)
 		out = append(out, bytesField(4, b)...)
 	}
-	return append(out, bytesField(5, EncodePrice(p.ExpectedPrice))...)
+	out = append(out, bytesField(5, EncodePrice(p.ExpectedPrice))...)
+	if !p.ExpectedTokenPrice.IsZero() {
+		out = append(out, bytesField(tokenPriceField, EncodeTokenPrice(p.ExpectedTokenPrice))...)
+	}
+	return out
 }
 
 func DecodeSegData(data []byte) (SegData, error) {

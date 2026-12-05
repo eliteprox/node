@@ -139,8 +139,27 @@ address to keep the orchestrator key offline. The keystore account pays gas;
 tickets credit the orchestrator.
 
 Incomplete paid configuration fails startup. The orchestrator address must be active
-on the configured chain. Runner prices use USD per hour for live work or USD per
-fixed request. Hourly discovery prices are normalized to USD and wei per second.
+on the configured chain. Runner prices use USD per hour for live work, USD per
+fixed request, or USD per 1,000,000 tokens for single-shot token work. Hourly
+discovery prices are normalized to USD and wei per second. Token quotes carry
+`prices.input_tokens` and `prices.output_tokens`; each rate rounds up to a whole
+wei per token and is frozen on the payment session. The pair is bound into the
+ticket HMAC only when it is non-zero, so duration and fixed tickets keep the
+legacy commitment bytes.
+
+A token-priced single-shot request must set `stream` to true. The orchestrator
+forces `stream_options.include_usage` and `continuous_usage_stats`, reads each
+SSE `usage` object, and debits `prompt_tokens` and `completion_tokens` deltas
+before releasing the chunk. A short balance pauses the stream for
+`TokenPaymentGrace` (default 10 seconds). If no top-up arrives, the upstream is
+cancelled and the stream ends with an SSE error. Missing, non-numeric, or
+backwards counts fail closed and are never billed as zero. Duration charging
+does not apply to a tokens session.
+
+`GET /apps/{app_id}/session/{session_id}/meter` returns `balance_wei`,
+`input_tokens`, `output_tokens`, and `waiting_wei`. It long-polls for up to
+five seconds and is authorized by the same `Livepeer-Segment` header as
+`POST .../payment`. Follow-up payments reuse that payment route.
 
 `WeiPerUSD` sets a fixed conversion. Alternatively, set `ETHUSDFeed` to a
 Chainlink-compatible ETH/USD feed on the payment chain. The feed is checked

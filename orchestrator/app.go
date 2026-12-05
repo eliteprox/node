@@ -76,6 +76,7 @@ type Params struct {
 	HeartbeatTTL              time.Duration `default:"30s" descr:"Runner heartbeat expiry"`
 	DrainTimeout              time.Duration `default:"12h" descr:"Maximum app drain time after withdrawal, from 0 to 12h; zero ends work immediately"`
 	SessionIdleTimeout        time.Duration `default:"30s" descr:"Idle time before releasing a persistent session (0 disables expiry)"`
+	TokenPaymentGrace         time.Duration `default:"10s" descr:"How long a token stream waits for a top-up before it stops"`
 	PrintConfig               bool          `optional:"true" boa:"noconfig,noenv" descr:"Print audited redacted TOML configuration"`
 }
 
@@ -435,6 +436,9 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 		return fmt.Errorf("load static runners from %q (--runner-config or LIVEPEER_ORCHESTRATOR_RUNNER_CONFIG): %w", p.RunnerConfig, err)
 	}
 	app := NewServer(registry, runnerPolicy, proxyPolicy, logger)
+	if p.TokenPaymentGrace > 0 {
+		app.tokenGrace = p.TokenPaymentGrace
+	}
 	if p.APIOriginURL.Value != nil {
 		app.apiOrigin = p.APIOriginURL.Value
 	}

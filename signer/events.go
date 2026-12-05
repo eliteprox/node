@@ -40,6 +40,8 @@ type signedTicketEvent struct {
 	PreviousTime     time.Time `json:"previous_time"`
 	PreviousTimeUnix int64     `json:"previous_time_unix"`
 	BillableSecs     float64   `json:"billable_secs"`
+	InputTokens      int64     `json:"input_tokens,omitempty"`
+	OutputTokens     int64     `json:"output_tokens,omitempty"`
 	Pixels           int64     `json:"pixels"`
 	SessionBalance   string    `json:"session_balance"`
 	ComputedFee      string    `json:"computed_fee"`
@@ -63,6 +65,7 @@ func newSignedTicketEvent(payer ethcommon.Address, req paymentRequest, info wire
 			PayerAddress: payer.Hex(), OrchAddress: state.OrchestratorAddress.Hex(), OrchURL: info.Transcoder,
 			ManifestID: state.ManifestID, PMSessionID: state.PMSessionID, CurrentTime: state.LastUpdate.UTC(), CurrentTimeUnix: state.LastUpdate.UnixMilli(),
 			PreviousTime: usage.PreviousTime.UTC(), PreviousTimeUnix: usage.PreviousTime.UnixMilli(), BillableSecs: usage.BillableSecs,
+			InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens,
 			SessionBalance: usage.Balance.FloatString(0), ComputedFee: state.FeeWei, ComputedFeeUSD: state.FeeUSD,
 			Cost:           new(big.Rat).SetFrac64(info.Price.PricePerUnit, info.Price.UnitsPerPrice).FloatString(10),
 			SequenceNumber: state.SequenceNumber, NumTickets: usage.NumTickets, AuthID: state.AuthID,

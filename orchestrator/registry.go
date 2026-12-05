@@ -23,13 +23,16 @@ import (
 	discovery "github.com/livepeer/node/discovery/shared"
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/pm"
+	"github.com/livepeer/node/pm/wire"
 )
 
 type priceInfo struct {
-	Price    json.Number `json:"price"`
-	PriceUSD json.Number `json:"price_usd,omitempty" toml:"-"`
-	Currency string      `json:"currency"`
-	Unit     string      `json:"unit"`
+	Price     json.Number            `json:"price"`
+	PriceUSD  json.Number            `json:"price_usd,omitempty" toml:"-"`
+	Currency  string                 `json:"currency"`
+	Unit      string                 `json:"unit"`
+	Prices    map[string]json.Number `json:"prices,omitempty" toml:"-"`
+	PricesUSD map[string]json.Number `json:"prices_usd,omitempty" toml:"-"`
 }
 
 type runnerGPU struct {
@@ -297,6 +300,9 @@ func (r *Registry) normalizePrice(price *priceInfo) error {
 }
 
 func normalizePriceAt(price *priceInfo, rate *big.Rat) error {
+	if price.Unit == "tokens" {
+		return normalizeTokenPrice(price, rate)
+	}
 	value := strings.TrimSpace(price.Price.String())
 	numeric, ok := new(big.Rat).SetString(value)
 	if rate != nil && (!ok || numeric.Sign() <= 0) {
@@ -329,6 +335,46 @@ func normalizePriceAt(price *priceInfo, rate *big.Rat) error {
 	usdString := strings.TrimRight(strings.TrimRight(usd.FloatString(36), "0"), ".")
 	*price = priceInfo{Price: json.Number(wei.String()), PriceUSD: json.Number(usdString), Currency: "wei", Unit: unit}
 	return nil
+}
+
+// normalizeTokenPrice converts USD per million tokens into wei per token.
+// The registered quote stays on USDQuote; this replaces the advertised price.
+func normalizeTokenPrice(price *priceInfo, rate *big.Rat) error {
+	if price.Currency != "" && price.Currency != "usd" {
+		return errors.New("runner price currency must be USD")
+	}
+	input := strings.TrimSpace(price.Prices["input_tokens"].String())
+	output := strings.TrimSpace(price.Prices["output_tokens"].String())
+	if rate == nil {
+		*price = priceInfo{}
+		return nil
+	}
+	inputWei, outputWei, err := pm.ConvertTokenPrices(input, output, rate)
+	if err != nil {
+		return err
+	}
+	*price = priceInfo{
+		Price:    "1",
+		Currency: "wei",
+		Unit:     "tokens",
+		Prices: map[string]json.Number{
+			"input_tokens":  json.Number(inputWei.String()),
+			"output_tokens": json.Number(outputWei.String()),
+		},
+		PricesUSD: map[string]json.Number{
+			"input_tokens":  json.Number(usdTokenString(input)),
+			"output_tokens": json.Number(usdTokenString(output)),
+		},
+	}
+	return nil
+}
+
+func usdTokenString(value string) string {
+	parsed, _ := new(big.Rat).SetString(value)
+	if parsed == nil {
+		return value
+	}
+	return strings.TrimRight(strings.TrimRight(parsed.FloatString(36), "0"), ".")
 }
 
 func randomID(n int) string {
@@ -379,8 +425,21 @@ func validateApp(req *appRequest) error {
 	if req.PriceInfo.Unit == "720p" {
 		return errors.New("720p pricing is unsupported")
 	}
-	if req.PriceInfo.Unit != "" && req.PriceInfo.Unit != "hour" && req.PriceInfo.Unit != "fixed" {
-		return errors.New("price_info.unit must be hour or fixed")
+	if req.PriceInfo.Unit == "tokens" {
+		if req.Mode == "persistent" {
+			return errors.New("token prices require single-shot mode")
+		}
+		if !positiveTokenQuote(req.PriceInfo.Prices["input_tokens"]) || !positiveTokenQuote(req.PriceInfo.Prices["output_tokens"]) {
+			return errors.New("token prices require positive input_tokens and output_tokens USD per million tokens")
+		}
+		if price := strings.TrimSpace(req.PriceInfo.Price.String()); price != "" && price != "0" {
+			return errors.New("token prices are set with prices, not price")
+		}
+		if req.Mode == "" {
+			req.Mode = "single-shot"
+		}
+	} else if req.PriceInfo.Unit != "" && req.PriceInfo.Unit != "hour" && req.PriceInfo.Unit != "fixed" {
+		return errors.New("price_info.unit must be hour, fixed, or tokens")
 	}
 	if req.GPU != nil && req.GPU.VRAMMB < 0 {
 		return errors.New("GPU VRAM must be nonnegative")
@@ -392,6 +451,23 @@ func validateApp(req *appRequest) error {
 		req.Status = "ready"
 	}
 	return nil
+}
+
+func positiveTokenQuote(value json.Number) bool {
+	parsed, ok := new(big.Rat).SetString(strings.TrimSpace(value.String()))
+	return ok && parsed.Sign() > 0
+}
+
+func tokenRates(price priceInfo) (wire.TokenPrice, bool) {
+	if price.Unit != "tokens" {
+		return wire.TokenPrice{}, true
+	}
+	input, errIn := price.Prices["input_tokens"].Int64()
+	output, errOut := price.Prices["output_tokens"].Int64()
+	if errIn != nil || errOut != nil || input <= 0 || output <= 0 {
+		return wire.TokenPrice{}, false
+	}
+	return wire.TokenPrice{InputWeiPerToken: input, OutputWeiPerToken: output}, true
 }
 
 func validRouteID(id string) bool {

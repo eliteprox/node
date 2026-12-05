@@ -127,7 +127,7 @@ func recipientPayment(t *testing.T, key *ecdsa.PrivateKey, info wire.Orchestrato
 		sig[64] += 27
 		return sig
 	}
-	payment := wire.Payment{PayerAddress: payer.Bytes(), TicketParams: p, Expiration: p.Expiration, ExpectedPrice: info.Price}
+	payment := wire.Payment{PayerAddress: payer.Bytes(), TicketParams: p, Expiration: p.Expiration, ExpectedPrice: info.Price, ExpectedTokenPrice: info.TokenPrice}
 	for _, nonce := range nonces {
 		ticket := pm.NewTicket(&params, expiration, payer, nonce)
 		payment.PayerParams = append(payment.PayerParams, wire.TicketPayerParams{TicketNonce: nonce, Sig: sign(ticket.Hash().Bytes())})

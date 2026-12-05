@@ -42,6 +42,9 @@ type Params struct {
 	DepositMultiplier           int64                `name:"deposit-multiplier" default:"1" min:"1" descr:"Maximum face value is deposit divided by this value"`
 	MaxHourlyPrice              *big.Rat             `name:"max-hourly-price" required:"true" descr:"Maximum live price in USD per hour"`
 	MaxFixedPrice               *big.Rat             `name:"max-fixed-price" required:"true" descr:"Maximum fixed request price in USD"`
+	MaxInputTokenPrice          *big.Rat             `name:"max-input-token-price" optional:"true" descr:"Maximum input token price in USD per million tokens"`
+	MaxOutputTokenPrice         *big.Rat             `name:"max-output-token-price" optional:"true" descr:"Maximum output token price in USD per million tokens"`
+	MaxTokenPayment             *big.Rat             `name:"max-token-payment" optional:"true" descr:"Maximum USD in one signed token payment"`
 	WeiPerUSD                   *big.Rat             `name:"wei-per-usd" optional:"true" descr:"Fixed wei per USD conversion, mostly for testing"`
 	ETHUSDFeed                  ethcommon.Address    `name:"eth-usd-feed" optional:"true" descr:"ETH/USD oracle address"`
 	ETHUSDMaxAge                time.Duration        `name:"eth-usd-max-age" default:"2h" descr:"Maximum age of the ETH/USD oracle observation"`
@@ -130,6 +133,12 @@ func (p Params) Validate() error {
 	if _, err := newPricePolicy(p.MaxHourlyPrice, p.MaxFixedPrice); err != nil {
 		return fmt.Errorf("invalid price limits (--max-hourly-price and --max-fixed-price): %w", err)
 	}
+	if p.MaxInputTokenPrice != nil || p.MaxOutputTokenPrice != nil || p.MaxTokenPayment != nil {
+		policy, _ := newPricePolicy(p.MaxHourlyPrice, p.MaxFixedPrice)
+		if err := policy.setTokenCeilings(p.MaxInputTokenPrice, p.MaxOutputTokenPrice, p.MaxTokenPayment); err != nil {
+			return fmt.Errorf("invalid token price limits (--max-input-token-price, --max-output-token-price, --max-token-payment): %w", err)
+		}
+	}
 	if p.WeiPerUSD != nil {
 		if p.WeiPerUSD.Sign() <= 0 {
 			return errors.New("--wei-per-usd must be positive")
@@ -191,6 +200,11 @@ func serve(parent context.Context, p Params) error {
 	chain.Observer = observer
 	service.SetPaymentChain(chain)
 	policy, _ := newPricePolicy(p.MaxHourlyPrice, p.MaxFixedPrice)
+	if p.MaxInputTokenPrice != nil || p.MaxOutputTokenPrice != nil || p.MaxTokenPayment != nil {
+		if err := policy.setTokenCeilings(p.MaxInputTokenPrice, p.MaxOutputTokenPrice, p.MaxTokenPayment); err != nil {
+			return err
+		}
+	}
 	policy.metrics = service.metrics
 	if p.WeiPerUSD == nil {
 		_ = policy.refreshFeed(ctx, func(ctx context.Context) (*big.Rat, time.Time, error) {

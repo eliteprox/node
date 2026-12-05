@@ -242,6 +242,10 @@ func validRunnerFields(data []byte, prefix string) bool {
 			if value[0] != '-' && (value[0] < '0' || value[0] > '9') {
 				return false
 			}
+		case prefix == "price_info" && (match("prices") || match("prices_usd")):
+			if !numberObject(value) {
+				return false
+			}
 		case prefix == "" && (match("gpu") || match("price_info")):
 			if !validRunnerFields(value, key) {
 				return false
@@ -250,6 +254,19 @@ func validRunnerFields(data []byte, prefix string) bool {
 			continue
 		}
 		if name != key {
+			return false
+		}
+	}
+	return true
+}
+
+func numberObject(data []byte) bool {
+	var fields map[string]json.RawMessage
+	if jsonv2.Unmarshal(data, &fields) != nil || fields == nil {
+		return false
+	}
+	for _, value := range fields {
+		if len(value) == 0 || (value[0] != '-' && (value[0] < '0' || value[0] > '9')) {
 			return false
 		}
 	}

@@ -38,7 +38,13 @@ type paymentRequest struct {
 	ManifestID   string
 	App          string    `json:"app,omitempty"`
 	Type         string    `json:"type"`
-	MaxPrice     *maxPrice `json:"maxPrice,omitempty"`
+	MaxPrice     *maxPrice   `json:"maxPrice,omitempty"`
+	Tokens       *tokenCount `json:"tokens,omitempty"`
+}
+
+type tokenCount struct {
+	Input  int64 `json:"input"`
+	Output int64 `json:"output"`
 }
 type paymentResponse struct {
 	Payment  string      `json:"payment"`
@@ -324,8 +330,22 @@ func serviceFailure(status int, reason string) error {
 	return errors.Join(paymentFailure{status, reason}, errPaymentService)
 }
 
-func checkMaxPrice(req paymentRequest, price wire.PriceInfo) error {
+func checkMaxPrice(req paymentRequest, price wire.PriceInfo, tokens wire.TokenPrice) error {
 	if req.MaxPrice == nil {
+		return nil
+	}
+	if req.Type == "tokens" {
+		if strings.ToLower(strings.TrimSpace(req.MaxPrice.Unit)) != "tokens" || strings.ToLower(strings.TrimSpace(req.MaxPrice.Currency)) != "wei" {
+			return invalid("maxPrice unit does not match payment type")
+		}
+		input, inOK := new(big.Rat).SetString(req.MaxPrice.Prices["input_tokens"].String())
+		output, outOK := new(big.Rat).SetString(req.MaxPrice.Prices["output_tokens"].String())
+		if !inOK || !outOK || input.Sign() <= 0 || output.Sign() <= 0 {
+			return invalid("maxPrice requires positive input and output token prices")
+		}
+		if new(big.Rat).SetInt64(tokens.InputWeiPerToken).Cmp(input) > 0 || new(big.Rat).SetInt64(tokens.OutputWeiPerToken).Cmp(output) > 0 {
+			return paymentFailure{481, "orchestrator price exceeds maxPrice"}
+		}
 		return nil
 	}
 	ceiling, ok := new(big.Rat).SetString(req.MaxPrice.Price.String())
@@ -368,8 +388,8 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		signerError(w, 400, "invalid payment request")
 		return
 	}
-	if req.Type != "live" && req.Type != "fixed" {
-		signerError(w, 400, "payment type must be live or fixed")
+	if req.Type != "live" && req.Type != "fixed" && req.Type != "tokens" {
+		signerError(w, 400, "payment type must be live, fixed, or tokens")
 		return
 	}
 	paymentType = req.Type
@@ -399,7 +419,11 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		signerError(w, 400, "manifest ID does not match payment params")
 		return
 	}
-	if err := checkMaxPrice(req, info.Price); err != nil {
+	if req.Type == "tokens" && (info.TokenPrice.InputWeiPerToken <= 0 || info.TokenPrice.OutputWeiPerToken <= 0 || req.Tokens == nil || req.Tokens.Input < 0 || req.Tokens.Output < 0 || req.Tokens.Input == 0 && req.Tokens.Output == 0) {
+		signerError(w, 400, "token payment requires positive token prices and a token count")
+		return
+	}
+	if err := checkMaxPrice(req, info.Price, info.TokenPrice); err != nil {
 		if f, ok := errors.AsType[paymentFailure](err); ok {
 			signerError(w, f.status, f.reason)
 		} else {
@@ -410,7 +434,12 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	var accountingRate *big.Rat
 	if s.pricePolicy != nil {
 		var err error
-		accountingRate, err = s.pricePolicy.checkWithRate(req.Type, info.Price)
+		if req.Type == "tokens" {
+			err = s.pricePolicy.checkTokens(info.TokenPrice, req.Tokens.Input, req.Tokens.Output)
+			accountingRate, _ = s.pricePolicy.rate()
+		} else {
+			accountingRate, err = s.pricePolicy.checkWithRate(req.Type, info.Price)
+		}
 		if err != nil {
 			outcome = paymentOutcome(err)
 			f, _ := errors.AsType[paymentFailure](err)
@@ -441,6 +470,18 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		signerError(w, 481, "orchestrator price exceeds initial session price")
 		return
 	}
+	if req.Type == "tokens" {
+		if oldSequence < 0 {
+			state.InitialInputWei = info.TokenPrice.InputWeiPerToken
+			state.InitialOutputWei = info.TokenPrice.OutputWeiPerToken
+		}
+		if state.InitialInputWei <= 0 || state.InitialOutputWei <= 0 || info.TokenPrice.InputWeiPerToken > state.InitialInputWei || info.TokenPrice.OutputWeiPerToken > state.InitialOutputWei {
+			signerError(w, 481, "orchestrator price exceeds initial session price")
+			return
+		}
+		state.InputTokens = req.Tokens.Input
+		state.OutputTokens = req.Tokens.Output
+	}
 	draft, err := s.preparePayment(r.Context(), req.Type, req.ManifestID, info, state, oldSequence, time.Now())
 	if err != nil {
 		outcome = paymentOutcome(err)
@@ -464,7 +505,7 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		value := new(big.Rat).Quo(draft.Usage.Fee, accountingRate).FloatString(18)
 		draft.State.FeeUSD = new(strings.TrimSuffix(strings.TrimRight(value, "0"), "."))
 	}
-	if err := s.authorizePayment(r, req, info.Price, &draft.State); err != nil {
+	if err := s.authorizePayment(r, req, info.Price, info.TokenPrice, &draft.State); err != nil {
 		outcome = paymentOutcome(err)
 		if f, ok := errors.AsType[paymentFailure](err); ok {
 			signerError(w, f.status, f.reason)

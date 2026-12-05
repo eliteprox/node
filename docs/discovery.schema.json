@@ -133,13 +133,23 @@
           "type": "number",
           "description": "Optional registered USD price per advertised unit. Consumers must preserve the exact JSON numeric token without rounding through binary floating point. On-chain orchestrators divide hourly quotes by 3600 for the seconds unit and leave fixed quotes unchanged, with up to 36 fractional digits and trailing zeros trimmed."
         },
+        "prices": {
+          "type": "object",
+          "description": "Wei per token when unit is tokens. input_tokens and output_tokens are separate rates. Consumers must preserve each exact JSON numeric token.",
+          "additionalProperties": { "type": "number" }
+        },
+        "prices_usd": {
+          "type": "object",
+          "description": "Registered USD per million tokens, with the same keys as prices. Consumers must preserve each exact JSON numeric token.",
+          "additionalProperties": { "type": "number" }
+        },
         "currency": {
           "type": "string",
           "description": "This orchestrator emits wei; discovery forwards other upstream currencies unchanged."
         },
         "unit": {
           "type": "string",
-          "description": "This orchestrator emits seconds or fixed; discovery forwards other upstream units unchanged."
+          "description": "This orchestrator emits seconds, fixed, or tokens; discovery forwards other upstream units unchanged."
         }
       },
       "additionalProperties": true

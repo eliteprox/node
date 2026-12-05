@@ -124,6 +124,15 @@ Price limits control how much the signer will agree to pay for work:
 | --- | --- |
 | `MaxHourlyPrice` | USD per hour for work billed by duration. |
 | `MaxFixedPrice` | USD per request for work billed at a fixed price. |
+| `MaxInputTokenPrice` | USD per 1,000,000 input tokens. Set together with the output and payment ceilings. |
+| `MaxOutputTokenPrice` | USD per 1,000,000 output tokens. |
+| `MaxTokenPayment` | USD for one signed token payment. |
+
+A `tokens` payment is priced from the challenge's input and output wei rates
+times the request's `tokens.input` and `tokens.output` counts. If any token
+ceiling is set, all three must be positive. If none is set, a tokens payment
+returns 503. Later payments in the session cannot raise either rate. The
+authorization webhook and accounting event include the token counts.
 
 The signer uses its ETH/USD feed to compare these limits with the orchestrator's
 price. Clients and authorization webhooks can supply an additional `maxPrice`

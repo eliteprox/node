@@ -7,7 +7,10 @@ SQLite preserves winning tickets and redemption transactions for
 sessions, payment parameters, balances, and replay guards are process-local;
 restarts rotate temporary keys and start fresh sessions. Stored winners remain
 redeemable. Also start fresh sessions after restoring recipient state or
-migrating legacy signed state.
+migrating legacy signed state. A token stream that stops because a top-up did
+not arrive, or because usage was missing, has already released only the chunks
+it debited. Credit still on the session is unspent ticket value, not a refund,
+and it is lost with the in-memory session.
 
 ## Back up SQLite
 

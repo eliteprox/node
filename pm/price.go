@@ -35,3 +35,38 @@ func ConvertRunnerPrice(priceUSD, unit string, weiPerUSD *big.Rat) (*big.Int, st
 	}
 	return wei, unit, nil
 }
+
+// ConvertTokenPrices converts USD per million tokens into whole wei per token.
+// Each rate rounds upward, the same way ConvertRunnerPrice does, so a positive
+// quote never advertises a zero-wei token.
+func ConvertTokenPrices(inputUSDPerMillion, outputUSDPerMillion string, weiPerUSD *big.Rat) (*big.Int, *big.Int, error) {
+	if weiPerUSD == nil || weiPerUSD.Sign() <= 0 {
+		return nil, nil, errors.New("positive USD price and wei-per-usd rate are required")
+	}
+	input, err := weiPerToken(inputUSDPerMillion, weiPerUSD)
+	if err != nil {
+		return nil, nil, err
+	}
+	output, err := weiPerToken(outputUSDPerMillion, weiPerUSD)
+	if err != nil {
+		return nil, nil, err
+	}
+	return input, output, nil
+}
+
+func weiPerToken(usdPerMillion string, weiPerUSD *big.Rat) (*big.Int, error) {
+	price, ok := new(big.Rat).SetString(strings.TrimSpace(usdPerMillion))
+	if !ok || price.Sign() <= 0 {
+		return nil, errors.New("positive USD price and wei-per-usd rate are required")
+	}
+	price.Mul(price, weiPerUSD)
+	price.Quo(price, big.NewRat(1_000_000, 1))
+	wei := new(big.Int).Quo(price.Num(), price.Denom())
+	if new(big.Int).Rem(price.Num(), price.Denom()).Sign() != 0 {
+		wei.Add(wei, big.NewInt(1))
+	}
+	if wei.Sign() <= 0 || !wei.IsInt64() {
+		return nil, errors.New("converted wei price exceeds supported range")
+	}
+	return wei, nil
+}

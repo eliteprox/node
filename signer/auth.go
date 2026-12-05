@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/livepeer/node/destination"
@@ -20,9 +21,10 @@ import (
 )
 
 type maxPrice struct {
-	Price    json.Number `json:"price"`
-	Currency string      `json:"currency"`
-	Unit     string      `json:"unit"`
+	Price    json.Number            `json:"price"`
+	Currency string                 `json:"currency"`
+	Unit     string                 `json:"unit"`
+	Prices   map[string]json.Number `json:"prices,omitempty"`
 }
 
 func validateAuthWebhook(endpoint *url.URL) error {
@@ -55,7 +57,7 @@ func (s *Service) SetAuthWebhook(endpoint *url.URL, headers Headers) error {
 	return nil
 }
 
-func (s *Service) authorizePayment(r *http.Request, req paymentRequest, price wire.PriceInfo, state *paymentState) error {
+func (s *Service) authorizePayment(r *http.Request, req paymentRequest, price wire.PriceInfo, tokens wire.TokenPrice, state *paymentState) error {
 	logger := slog.With("component", "signer", "event", "authorization", "operation", "authorization")
 	identity := r.Header.Get("Signer-Auth-Id")
 	refresh := s.authURL != nil && (state.AuthPolicy != s.authPolicy || state.AuthExpiry == 0 || time.Now().Unix() > state.AuthExpiry)
@@ -134,7 +136,7 @@ func (s *Service) authorizePayment(r *http.Request, req paymentRequest, price wi
 		}
 		state.AuthExpiry, state.AuthPolicy, state.AuthMaxPrice = auth.Expiry, s.authPolicy, ""
 		if auth.MaxPrice != nil {
-			if err := checkMaxPrice(paymentRequest{Type: req.Type, MaxPrice: auth.MaxPrice}, price); err != nil {
+			if err := checkMaxPrice(paymentRequest{Type: req.Type, MaxPrice: auth.MaxPrice}, price, tokens); err != nil {
 				if f, ok := errors.AsType[paymentFailure](err); ok && f.status == http.StatusBadRequest {
 					logger.ErrorContext(r.Context(), "signer auth invalid maxPrice", "outcome", "error", "error_kind", "invalid_policy")
 					return serviceFailure(http.StatusBadGateway, "signer auth invalid maxPrice")
@@ -143,7 +145,11 @@ func (s *Service) authorizePayment(r *http.Request, req paymentRequest, price wi
 				logger.WarnContext(r.Context(), "signer auth price ceiling rejected", "outcome", outcome, "error_kind", "price_ceiling")
 				return errors.Join(err, errAuthorizationDenied)
 			}
-			state.AuthMaxPrice = auth.MaxPrice.Price.String()
+			if req.Type == "tokens" {
+				state.AuthMaxPrice = auth.MaxPrice.Prices["input_tokens"].String() + "/" + auth.MaxPrice.Prices["output_tokens"].String()
+			} else {
+				state.AuthMaxPrice = auth.MaxPrice.Price.String()
+			}
 		}
 		outcome = "success"
 	}
@@ -156,7 +162,12 @@ func (s *Service) authorizePayment(r *http.Request, req paymentRequest, price wi
 		state.AuthID = identity
 	}
 	if s.authURL != nil && state.AuthMaxPrice != "" {
-		return checkMaxPrice(paymentRequest{Type: req.Type, MaxPrice: &maxPrice{Price: json.Number(state.AuthMaxPrice), Currency: "wei", Unit: map[string]string{"live": "seconds", "fixed": "fixed"}[req.Type]}}, price)
+		cached := &maxPrice{Price: json.Number(state.AuthMaxPrice), Currency: "wei", Unit: map[string]string{"live": "seconds", "fixed": "fixed", "tokens": "tokens"}[req.Type]}
+		if req.Type == "tokens" {
+			input, output, _ := strings.Cut(state.AuthMaxPrice, "/")
+			cached.Prices = map[string]json.Number{"input_tokens": json.Number(input), "output_tokens": json.Number(output)}
+		}
+		return checkMaxPrice(paymentRequest{Type: req.Type, MaxPrice: cached}, price, tokens)
 	}
 	return nil
 }

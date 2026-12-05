@@ -39,6 +39,7 @@ type Server struct {
 	proxyTransport  *http.Transport
 	excludedHeaders []string
 	excludedCookies []string
+	tokenGrace      time.Duration
 	logger          *slog.Logger
 	payment         *PaymentEngine
 	mux             *http.ServeMux
@@ -52,7 +53,7 @@ type Server struct {
 
 func NewServer(registry *Registry, runnerPolicy, proxyPolicy destination.Policy, logger *slog.Logger) *Server {
 	logger = logger.With("component", "orchestrator")
-	s := &Server{registry: registry, logger: logger, mux: http.NewServeMux(), channels: map[string]*channel{}, o2r: map[string]string{}}
+	s := &Server{registry: registry, logger: logger, mux: http.NewServeMux(), channels: map[string]*channel{}, o2r: map[string]string{}, tokenGrace: 10 * time.Second}
 	serviceURL, _ := url.Parse(registry.service)
 	s.basePath = strings.TrimRight(serviceURL.Path, "/")
 	s.apiOrigin = serviceURL
@@ -69,6 +70,7 @@ func NewServer(registry *Registry, runnerPolicy, proxyPolicy destination.Policy,
 	s.mux.HandleFunc("POST /apps/{app_id}/session", s.reserve)
 	s.mux.HandleFunc("POST /apps/{app_id}/session/{session_id}/stop", s.clientStop)
 	s.mux.HandleFunc("POST /apps/{app_id}/session/{session_id}/payment", s.sessionPayment)
+	s.mux.HandleFunc("GET /apps/{app_id}/session/{session_id}/meter", s.sessionMeter)
 	s.mux.HandleFunc("POST /refresh-payment", s.refreshPayment)
 	s.mux.HandleFunc("POST /runner/{app_id}/session/{session_id}/stop", s.runnerStop)
 	s.mux.HandleFunc("POST /runner/{app_id}/session/{session_id}/proxy", s.createProxy)
@@ -580,6 +582,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 			return resp, err
 		}),
 		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			attachTokenResponse(resp)
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			if errors.Is(err, errSessionNotFound) {
 				fail(w, http.StatusNotFound, err)

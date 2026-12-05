@@ -15,11 +15,12 @@ import (
 // pricePolicy holds only a local observation of the exchange rate. Signer
 // replicas use the same configured limits and feed, without sharing state.
 type pricePolicy struct {
-	metrics                 *observability.Metrics
-	mu                      sync.RWMutex
-	maxLiveUSD, maxFixedUSD *big.Rat
-	weiPerUSD               *big.Rat
-	validUntil              time.Time
+	metrics                                    *observability.Metrics
+	mu                                         sync.RWMutex
+	maxLiveUSD, maxFixedUSD                    *big.Rat
+	maxInputUSD, maxOutputUSD, maxTokenPayment *big.Rat
+	weiPerUSD                                  *big.Rat
+	validUntil                                 time.Time
 }
 
 func newPricePolicy(hourlyUSD, fixedUSD *big.Rat) (*pricePolicy, error) {
@@ -61,6 +62,45 @@ func (p *pricePolicy) rate() (*big.Rat, bool) {
 func (p *pricePolicy) ready() bool {
 	_, ok := p.rate()
 	return ok
+}
+
+// setTokenCeilings records USD per million tokens and the maximum USD in one signed payment.
+func (p *pricePolicy) setTokenCeilings(inputPerMillion, outputPerMillion, maxPayment *big.Rat) error {
+	if inputPerMillion == nil || outputPerMillion == nil || maxPayment == nil || inputPerMillion.Sign() <= 0 || outputPerMillion.Sign() <= 0 || maxPayment.Sign() <= 0 {
+		return errors.New("token price ceilings must be positive")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.maxInputUSD = new(big.Rat).Quo(new(big.Rat).Set(inputPerMillion), big.NewRat(1_000_000, 1))
+	p.maxOutputUSD = new(big.Rat).Quo(new(big.Rat).Set(outputPerMillion), big.NewRat(1_000_000, 1))
+	p.maxTokenPayment = new(big.Rat).Set(maxPayment)
+	return nil
+}
+
+func (p *pricePolicy) checkTokens(tokens wire.TokenPrice, inputCount, outputCount int64) error {
+	rate, ok := p.rate()
+	if !ok {
+		return serviceFailure(503, "signer USD conversion rate unavailable")
+	}
+	p.mu.RLock()
+	inputCeiling, outputCeiling, paymentCeiling := p.maxInputUSD, p.maxOutputUSD, p.maxTokenPayment
+	p.mu.RUnlock()
+	if inputCeiling == nil || outputCeiling == nil || paymentCeiling == nil {
+		return serviceFailure(503, "token price ceiling is not configured")
+	}
+	inputWei := new(big.Rat).SetInt64(tokens.InputWeiPerToken)
+	outputWei := new(big.Rat).SetInt64(tokens.OutputWeiPerToken)
+	if inputWei.Cmp(new(big.Rat).Mul(inputCeiling, rate)) > 0 || outputWei.Cmp(new(big.Rat).Mul(outputCeiling, rate)) > 0 {
+		return paymentFailure{481, "orchestrator price exceeds signer USD maximum"}
+	}
+	fee := new(big.Rat).Add(
+		new(big.Rat).Mul(inputWei, new(big.Rat).SetInt64(inputCount)),
+		new(big.Rat).Mul(outputWei, new(big.Rat).SetInt64(outputCount)),
+	)
+	if fee.Cmp(new(big.Rat).Mul(paymentCeiling, rate)) > 0 {
+		return paymentFailure{481, "token payment exceeds signer USD maximum"}
+	}
+	return nil
 }
 
 // Return the observation used for validation so accounting cannot race a feed refresh.

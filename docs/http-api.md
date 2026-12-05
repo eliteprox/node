@@ -15,7 +15,8 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 | `GET /discovery` | Find available runners | JSON discovery entries with app, URL, mode, capacity and price. |
 | `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; paid mode may first return a payment challenge. |
 | `POST /apps/{app_id}/session/{session_id}/stop` | Stop client session | Session authorization and callback reconciliation. |
-| `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | On-chain only. |
+| `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | On-chain only. Token sessions accept follow-up payments. |
+| `GET /apps/{app_id}/session/{session_id}/meter` | Read a token session balance | `Livepeer-Segment` for that session. Long-polls up to five seconds. JSON `balance_wei`, `input_tokens`, `output_tokens`, `waiting_wei`. |
 | `POST /refresh-payment` | Refresh ticket parameters for the same payer and manifest | On-chain only; JSON request with a payer address and `manifest_id`. |
 | `* /apps/{app_id}/session/{session_id}/app/{app_path...}` | Persistent proxy | Preserve HTTP method, streaming, SSE and WebSocket semantics and Livepeer session headers. |
 | `* /apps/{app_id}/app/{app_path...}` | Single-shot proxy | Transient capacity-limited reservation; identical session/control headers and cancellation ownership. |
@@ -96,7 +97,7 @@ address; ties keep the first in source, entry, then runner order.
 | Method and route | Response / request |
 | --- | --- |
 | `POST /sign-orchestrator-info` | JSON `address` and `signature`. |
-| `POST /generate-live-payment` | JSON request with Protobuf `orchestrator` bytes and signed client state; supports `live` and `fixed`. |
+| `POST /generate-live-payment` | JSON request with Protobuf `orchestrator` bytes and signed client state; supports `live`, `fixed`, and `tokens`. |
 | `GET /discover-orchestrators` | Discovery JSON, including runner information. |
 
 `POST /sign-orchestrator-info` requires no request body. It returns the signer's
@@ -125,11 +126,12 @@ Grants restrict outbound connections, not returned URLs. See
 | Field | Format and behavior |
 | --- | --- |
 | `orchestrator` | Required Base64-encoded `OrchestratorInfo` Protobuf; use the challenge's `payment_params`. |
-| `type` | Required `live` or `fixed`. |
+| `type` | Required `live`, `fixed`, or `tokens`. |
+| `tokens` | Required for `tokens`: positive `input` and `output` counts, at least one non-zero. |
 | `ManifestID` | Defaults to the challenge's auth session ID; if supplied, it must match. |
 | `app` | Optional application name, bound into subsequent signed state. |
 | `state` | Omit on the first call; thereafter, pass the returned object unchanged. Its `state` and `sig` fields are Base64 strings. |
-| `maxPrice` | Optional positive wei ceiling: `price`, `currency: "wei"`, and `unit: "seconds"` for `live` or `"fixed"` for `fixed`. |
+| `maxPrice` | Optional positive wei ceiling: `price`, `currency: "wei"`, and `unit: "seconds"` for `live` or `"fixed"` for `fixed`. For `tokens`, `unit` and `currency` are `tokens` and `wei`, and `prices` carries `input_tokens` and `output_tokens`. |
 
 Success returns `payment`, `segCreds`, and `state`. Send the first two as the
 orchestrator's `Livepeer-Payment` and `Livepeer-Segment` headers. State is bound
@@ -146,8 +148,11 @@ return 400; admission exhaustion returns 503.
 ### Payment limits and refresh
 
 Configured USD ceilings are `MaxHourlyPrice / 3600` for live work and
-`MaxFixedPrice` for fixed work. Request and webhook wei ceilings also apply;
-the price cannot exceed the initial session price. Comparisons are exact.
+`MaxFixedPrice` for fixed work. Token work uses `MaxInputTokenPrice` and
+`MaxOutputTokenPrice` (USD per 1,000,000 tokens) and `MaxTokenPayment` (USD per
+signed payment). Request and webhook wei ceilings also apply; the price cannot
+exceed the initial session price, and a token session cannot raise either rate.
+Comparisons are exact.
 
 `ETHUSDFeed` supplies the conversion rate unless `WeiPerUSD` overrides it.
 Feed observations refresh every hour and expire after `ETHUSDMaxAge`
