@@ -23,6 +23,21 @@ type destinationFunc func(context.Context, *pm.SignedTicket) error
 
 func (f destinationFunc) Submit(ctx context.Context, t *pm.SignedTicket) error { return f(ctx, t) }
 
+func TestEmptyRedemptionPassDoesNotUseRPC(t *testing.T) {
+	f := newRecoveryRPC(t)
+	store, _ := boundStore(t, "orchestrator", "chain", DefaultLimits)
+	chain := f.Chain(t)
+	var calls atomic.Int64
+	chain.Contracts.RPC.SetObserver(func(eth.RPCObservation) { calls.Add(1) })
+	target, err := NewChainDestination(t.Context(), store, chain, recoveryKey(t), big.NewInt(1), RedemptionOptions{Timeout: time.Hour})
+	require.NoError(t, err)
+	worker, err := NewWorker(store, chain, target)
+	require.NoError(t, err)
+	calls.Store(0)
+	require.Empty(t, worker.Process(t.Context()))
+	require.Zero(t, calls.Load())
+}
+
 func TestRedemptionRequiresBoundDeployment(t *testing.T) {
 	for _, mismatch := range []string{"unbound", "chain", "controller", "destination"} {
 		t.Run(mismatch, func(t *testing.T) {

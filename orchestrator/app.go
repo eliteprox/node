@@ -451,7 +451,9 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 		registry.metrics.Gauge("redemption_last_success_timestamp_seconds", nil).Set(0)
 		registry.metrics.Gauge("redemption_worker_last_completed_timestamp_seconds", nil).Set(0)
 		if redeemerKey != nil {
-			readiness.account = redeemerKey.Address()
+			observedChain.Observer.ObserveRedeemerBalance(redeemerKey.Address(), func(balance *big.Int) {
+				registry.metrics.Gauge("redeemer_gas_balance_eth", nil).Set(observability.ETH(new(big.Rat).SetInt(balance)))
+			})
 		}
 		readiness.observer = observedChain.Observer
 		redeemerDB.readiness = readiness

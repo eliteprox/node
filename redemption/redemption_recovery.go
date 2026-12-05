@@ -7,11 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	ethereum "github.com/ethereum/go-ethereum"
 	"math/big"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/livepeer/node/eth"
@@ -252,11 +253,18 @@ func (r *redemptionRecovery) resume(ctx context.Context) []error {
 	var failures []error
 	// Repair old reservations even when no eligible ticket triggers Next. Never
 	// reset the upstream cursor on an ambiguous pending-nonce observation.
-	floor, err := r.store.SavedNonceFloor(ctx, r.key.Address())
+	address := r.key.Address()
+	floor, err := r.store.SavedNonceFloor(ctx, address)
+	var finalized bool
 	if err == nil && floor > 0 {
-		r.nonces.Lock(r.key.Address())
-		_, err = r.PendingNonceAt(ctx, r.key.Address())
-		r.nonces.Unlock(r.key.Address())
+		// A finalized receipt at the highest acknowledged nonce proves the
+		// whole floor is consumed, including any same-nonce replacements.
+		err = r.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM redemption_transactions WHERE redeemer_address=? AND nonce=? AND phase IN ('confirmed','reverted'))`, address.Hex(), strconv.FormatUint(floor-1, 10)).Scan(&finalized)
+	}
+	if err == nil && floor > 0 && !finalized {
+		r.nonces.Lock(address)
+		_, err = r.PendingNonceAt(ctx, address)
+		r.nonces.Unlock(address)
 	}
 	if err != nil && !errors.Is(err, errRecoveringNonce) {
 		failures = append(failures, err)

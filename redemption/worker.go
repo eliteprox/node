@@ -5,7 +5,6 @@ package redemption
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"math/big"
 	"sync"
@@ -72,10 +71,6 @@ func (w *Worker) Process(ctx context.Context) []error {
 	if local {
 		failures = append(failures, s.recovery.resume(ctx)...)
 	}
-	latest, err := w.chain.RedemptionSnapshot(ctx, "latest")
-	if err != nil {
-		return append(failures, err)
-	}
 	page, err := s.page(ctx, 128)
 	if err != nil {
 		return append(failures, err)
@@ -83,6 +78,10 @@ func (w *Worker) Process(ctx context.Context) []error {
 
 	if len(page) == 0 {
 		return failures
+	}
+	latest, err := w.chain.RedemptionSnapshot(ctx, "latest")
+	if err != nil {
+		return append(failures, err)
 	}
 	finalized, finalErr := w.chain.RedemptionSnapshot(ctx, "finalized")
 	if finalErr != nil {
@@ -134,22 +133,18 @@ func (w *Worker) Process(ctx context.Context) []error {
 			continue
 		}
 		used, e := w.chain.TicketUseAt(ctx, t.Hash(), latest)
-		if e != nil {
-			failures = append(failures, e)
-			w.hold(ctx, item)
-			continue
-		}
-		if used {
+		if e != nil || used {
+			if e != nil {
+				failures = append(failures, e)
+			}
 			w.hold(ctx, item)
 			continue
 		}
 		roundHash, e := w.chain.RoundHashAt(ctx, t.CreationRound, latest)
-		if e != nil {
-			failures = append(failures, e)
-			w.hold(ctx, item)
-			continue
-		}
-		if roundHash != t.CreationRoundBlockHash {
+		if e != nil || roundHash != t.CreationRoundBlockHash {
+			if e != nil {
+				failures = append(failures, e)
+			}
 			w.hold(ctx, item)
 			continue
 		}
@@ -158,31 +153,23 @@ func (w *Worker) Process(ctx context.Context) []error {
 			a.active, a.err = w.chain.IsActiveAt(ctx, t.Recipient, latest)
 			recipients[t.Recipient] = a
 		}
-		if a.err != nil {
-			failures = append(failures, a.err)
-		}
 		if !a.active || a.err != nil {
+			if a.err != nil {
+				failures = append(failures, a.err)
+			}
 			w.hold(ctx, item)
 			continue
 		}
 		if local {
 			var active bool
-			e = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM winning_tickets w JOIN redemption_attempts a ON a.sig=w.sig WHERE w.payer_address=? AND a.phase IN ('prepared','broadcast','submitted'))`, t.PayerAddress.Hex()).Scan(&active)
+			e = s.db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM winning_tickets w JOIN redemption_attempts a ON a.sig=w.sig WHERE w.payer_address=? AND a.phase IN ('prepared','broadcast','submitted'))
+ OR EXISTS(SELECT 1 FROM redemption_attempts WHERE sig=? AND phase!='retryable')`, t.PayerAddress.Hex(), t.Sig).Scan(&active)
 			if e != nil {
 				failures = append(failures, e)
 				continue
 			}
 			if active {
-				w.hold(ctx, item)
-				continue
-			}
-			var phase string
-			e = s.db.QueryRowContext(ctx, "SELECT phase FROM redemption_attempts WHERE sig=?", t.Sig).Scan(&phase)
-			if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				failures = append(failures, e)
-				continue
-			}
-			if e == nil && phase != "retryable" {
 				w.hold(ctx, item)
 				continue
 			}
@@ -221,13 +208,13 @@ func (w *Worker) Process(ctx context.Context) []error {
 }
 
 func (w *Worker) hold(ctx context.Context, item queuedTicket) {
+	var err error
 	if item.delivery == "held" {
-		if err := w.store.postpone(ctx, item.ticket, 5*time.Second); err != nil {
-			w.store.observeTransition("error", "", err)
-		}
-		return
+		err = w.store.postpone(ctx, item.ticket, 5*time.Second)
+	} else {
+		err = w.store.delivery(ctx, item.ticket, "held", 0)
 	}
-	if err := w.store.delivery(ctx, item.ticket, "held", 0); err != nil {
+	if err != nil {
 		w.store.observeTransition("error", "", err)
 	}
 }

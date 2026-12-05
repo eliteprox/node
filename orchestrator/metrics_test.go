@@ -316,10 +316,10 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 }
 
 func TestPaidDependencyObservationsRecover(t *testing.T) {
-	f, store, ticket, chain, key := newRecoveryTest(t, 15)
+	f, store, ticket, chain, _ := newRecoveryTest(t, 15)
 	metrics := observability.New("orchestrator")
 	registry := NewRegistry("", "http://localhost", time.Second, time.Minute)
-	p := &paidReadiness{interval: time.Second, workerCompleted: time.Now(), account: key.Address()}
+	p := &paidReadiness{interval: time.Second, workerCompleted: time.Now()}
 	var events bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&events, nil)).With("component", "orchestrator")
 	check := func() {

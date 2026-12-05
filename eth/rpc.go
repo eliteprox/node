@@ -27,10 +27,11 @@ const maxRPCResponse = 1 << 20
 
 // RPC applies bounded HTTP transport and error redaction to geth's client.
 type RPC struct {
-	ethereum  *ethclient.Client
-	http      *http.Client
-	observer  func(RPCObservation)
-	requireL1 bool // Set by the startup chain-ID check, before concurrent use.
+	ethereum    *ethclient.Client
+	http        *http.Client
+	observer    func(RPCObservation)
+	requireL1   bool // Set by the startup chain-ID check, before concurrent use.
+	arbitrumOne bool
 }
 
 // RPCObservation contains fixed labels and redacted errors, never RPC payloads.
@@ -164,7 +165,8 @@ var contractCallLabels = sync.OnceValue(func() map[[4]byte][2]string {
 	for binding, functions := range map[string][]string{
 		"controller": {"getContract"}, "roundsManager": {"lastInitializedRound", "currentRound", "blockHashForRound"},
 		"bondingManager": {"isActiveTranscoder", "isRegisteredTranscoder"}, "ticketBroker": {"getSenderInfo", "claimableReserve", "usedTickets", "redeemWinningTicket", "ticketValidityPeriod"},
-		"priceFeed": {"description", "decimals", "latestRoundData"},
+		"priceFeed":  {"description", "decimals", "latestRoundData"},
+		"multicall3": {"aggregate3"},
 	} {
 		parsed, err := bindingMetadata[binding].GetAbi()
 		if err != nil {
@@ -304,6 +306,17 @@ func (r *RPC) header(ctx context.Context, block any) (*miniHeader, error) {
 	return header, nil
 }
 
+func (r *RPC) matchesHeader(ctx context.Context, expected *miniHeader) (bool, error) {
+	head, err := r.header(ctx, hexutil.EncodeBig((*big.Int)(expected.Number)))
+	if err != nil {
+		return false, err
+	}
+	if head.Number == nil || (*big.Int)(head.Number).Cmp((*big.Int)(expected.Number)) != 0 || head.Hash == (ethcommon.Hash{}) {
+		return false, ErrObservationUnavailable
+	}
+	return head.Hash == expected.Hash, nil
+}
+
 // CheckChainID validates the RPC chain ID, optionally pinning it to expected.
 func (r *RPC) CheckChainID(ctx context.Context, expected *big.Int) error {
 	id, err := r.ChainID(ctx)
@@ -314,6 +327,7 @@ func (r *RPC) CheckChainID(ctx context.Context, expected *big.Int) error {
 		return errors.New("RPC chain ID does not match configured chain-id")
 	}
 	if id.IsUint64() {
+		r.arbitrumOne = id.Uint64() == 42161
 		switch id.Uint64() {
 		case 42161, 42170, 421613, 421614: // Arbitrum One, Nova, Goerli, Sepolia.
 			r.requireL1 = true

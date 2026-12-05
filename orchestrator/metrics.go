@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"sync"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/pm"
@@ -122,7 +120,6 @@ type paidReadiness struct {
 	mu                     sync.Mutex
 	completed              time.Time
 	workerCompleted        time.Time
-	account                common.Address
 	chain, active, storage bool
 	snapshot               eth.ChainSnapshot
 	interval               time.Duration
@@ -212,12 +209,6 @@ func (p *paidReadiness) check(ctx context.Context, store *RedeemerDB, chain eth.
 		}
 		metrics.Gauge("chain_snapshot_last_success_timestamp_seconds", nil).Set(float64(snapshot.ObservedAt().Unix()))
 	}
-	if p.account != (common.Address{}) {
-		if balance, err := chain.Contracts.RPC.BalanceAt(ctx, p.account, nil); err == nil {
-			metrics.Gauge("redeemer_gas_balance_eth", nil).Set(observability.ETH(new(big.Rat).SetInt(balance)))
-		}
-	}
-
 	if changed {
 		logger.Info("payment dependency state changed", "event", "payment_dependencies", "operation", "check", "outcome", map[bool]string{true: "success", false: "unavailable"}[chainErr == nil && active && storageErr == nil])
 	}

@@ -45,6 +45,13 @@ var bindingMetadata = map[string]*bind.MetaData{
 	"poll":            contracts.PollMetaData,
 	"governor":        contracts.GovernorMetaData,
 	"priceFeed":       chainlink.AggregatorV3InterfaceMetaData,
+	"multicall3":      multicall3Metadata,
+	"arbSys":          arbSysMetadata,
+}
+
+var controllerContractNames = map[string]string{
+	"bondingManager": "BondingManager", "ticketBroker": "TicketBroker", "roundsManager": "RoundsManager",
+	"serviceRegistry": "ServiceRegistry", "livepeerToken": "LivepeerToken", "minter": "Minter", "governor": "LivepeerGovernor",
 }
 
 func OpenContracts(rpc *RPC, controller string) (*Contracts, error) {
@@ -77,7 +84,7 @@ func (c *Contracts) ResolveAt(ctx context.Context, block any, name string) (ethc
 	if name == "controller" {
 		return c.Controller, nil
 	}
-	contractName := map[string]string{"bondingManager": "BondingManager", "ticketBroker": "TicketBroker", "roundsManager": "RoundsManager", "serviceRegistry": "ServiceRegistry", "livepeerToken": "LivepeerToken", "minter": "Minter", "governor": "LivepeerGovernor"}[name]
+	contractName := controllerContractNames[name]
 	if contractName == "" {
 		return ethcommon.Address{}, errors.New("contract requires an explicit address")
 	}

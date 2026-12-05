@@ -6,19 +6,23 @@
 package eth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/big"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 const payerEntries = 1024
 const payerReadLimit = 4 // No distinct-key queue; cancelled jobs retain their slot until exit.
 const payerIdle = 10 * time.Minute
+const maxPayerGap = 128
 
 type payerKey struct{ payer, recipient common.Address }
 type payerEntry struct {
@@ -61,17 +65,7 @@ func (o *PaymentObserver) senderInfo(ctx context.Context, payer, recipient commo
 			o.mu.Unlock()
 			return SenderInfo{}, ErrObservationUnavailable
 		}
-		var oldest payerKey
-		var last time.Time
-		for k, e := range o.payers {
-			if e.job == nil && now.Sub(e.used) >= payerIdle {
-				delete(o.payers, k)
-				continue
-			}
-			if e.job == nil && (last.IsZero() || e.used.Before(last)) {
-				oldest, last = k, e.used
-			}
-		}
+		oldest, _ := o.prunePayers(now)
 		if len(o.payers) >= payerEntries {
 			delete(o.payers, oldest)
 		}
@@ -134,6 +128,22 @@ func (o *PaymentObserver) senderInfo(ctx context.Context, payer, recipient commo
 	return job.info.clone(), nil
 }
 
+// prunePayers runs with the observer lock held.
+func (o *PaymentObserver) prunePayers(now time.Time) (oldest payerKey, watch bool) {
+	var last time.Time
+	for key, entry := range o.payers {
+		if entry.job == nil && now.Sub(entry.used) >= payerIdle {
+			delete(o.payers, key)
+			continue
+		}
+		watch = watch || entry.valid || entry.job != nil
+		if entry.job == nil && (last.IsZero() || entry.used.Before(last)) {
+			oldest, last = key, entry.used
+		}
+	}
+	return oldest, watch
+}
+
 func (o *PaymentObserver) readPayer(ctx context.Context, key payerKey, entry *payerEntry, job *payerRead, version uint64, snapshot ChainSnapshot) {
 	defer o.payerReads.Done()
 	defer job.cancel()
@@ -149,13 +159,15 @@ func (o *PaymentObserver) readPayer(ctx context.Context, key payerKey, entry *pa
 	if err == nil && entry.version != version {
 		err = ErrObservationUnavailable
 	}
-	if err == nil {
-		// Complete intervening logs left this entry unchanged; advance metadata too.
-		info.Snapshot = o.current
-		entry.info, entry.valid = info, true
-		entry.failure = nil
-	} else if ctx.Err() == nil && entry.version == version && !errors.Is(err, ErrObservationUnavailable) {
-		entry.failure, entry.failedAt, entry.failedGeneration = err, snapshot.BlockHash, snapshot.generation
+	if o.payers[key] == entry {
+		if err == nil {
+			// Complete intervening logs left this entry unchanged; advance metadata too.
+			info.Snapshot = o.current
+			entry.info, entry.valid = info, true
+			entry.failure = nil
+		} else if ctx.Err() == nil && entry.version == version && !errors.Is(err, ErrObservationUnavailable) {
+			entry.failure, entry.failedAt, entry.failedGeneration = err, snapshot.BlockHash, snapshot.generation
+		}
 	}
 	job.info, job.err = info, err
 	entry.job = nil
@@ -169,72 +181,119 @@ func (o *PaymentObserver) invalidate() {
 	o.mu.Unlock()
 }
 
-// Link each intervening block to the retained anchor and read its logs by hash.
-// Incomplete history resets entries; refresh confirms the final canonical head.
-func (o *PaymentObserver) payerChanges(ctx context.Context, prior, head *miniHeader, snapshot ChainSnapshot, continuous bool) (map[common.Address]bool, bool) {
-	o.mu.RLock()
-	reset := !continuous || (prior != nil && new(big.Int).Sub((*big.Int)(head.Number), (*big.Int)(prior.Number)).Cmp(big.NewInt(128)) > 0) ||
-		o.current.CurrentRound.Cmp(snapshot.CurrentRound) != 0 || o.current.addresses != snapshot.addresses
-	o.mu.RUnlock()
-	if reset {
-		return nil, true
+var payerEvents = map[string][]string{
+	"ticketBroker":   {"DepositFunded", "ReserveFunded", "ReserveClaimed", "Withdrawal", "WinningTicketTransfer", "Unlock", "UnlockCancelled", "SetController"},
+	"bondingManager": {"TranscoderActivated", "TranscoderDeactivated", "ParameterUpdate", "SetController"},
+	"controller":     {"SetContractInfo"},
+}
+
+// Emitter and ABI topic lookup adapt Nico Vergauwen's go-livepeer EventDecoder
+// (eth/watchers/eventdecoder.go, 113d773e8ac7). MIT notice in LICENSE.
+func (c *Contracts) collectPayerChange(log types.Log, addresses paymentContracts, changed map[common.Address]bool, strict bool) (reset bool) {
+	if log.Removed || len(log.Topics) == 0 {
+		return true
 	}
-	addresses := []common.Address{snapshot.addresses.broker, snapshot.addresses.bonding, o.chain.Contracts.Controller}
-	changed := make(map[common.Address]bool)
-	broker, bonding := o.chain.Contracts.abis["ticketBroker"], o.chain.Contracts.abis["bondingManager"]
-	block := head
-	for remaining := new(big.Int).Sub((*big.Int)(head.Number), (*big.Int)(prior.Number)).Int64(); remaining > 0; remaining-- {
-		if remaining == 1 && block.ParentHash != prior.Hash {
-			return nil, true
+	var binding string
+	switch log.Address {
+	case addresses.broker:
+		binding = "ticketBroker"
+	case addresses.bonding:
+		binding = "bondingManager"
+	case c.Controller:
+		binding = "controller"
+	default:
+		return strict
+	}
+	event, err := c.abis[binding].EventByID(log.Topics[0])
+	if err != nil {
+		return strict
+	}
+	if !slices.Contains(payerEvents[binding], event.Name) {
+		return false
+	}
+	if binding != "ticketBroker" || event.Name == "SetController" || len(log.Topics) < 2 {
+		return true
+	}
+	payer := common.BytesToAddress(log.Topics[1][:])
+	if log.Topics[1] != common.BytesToHash(payer[:]) {
+		return true
+	}
+	changed[payer] = true
+	return false
+}
+
+func mayHavePayerLogs(block *miniHeader, addresses []common.Address) bool {
+	return block.LogsBloom == nil || slices.ContainsFunc(addresses, func(address common.Address) bool {
+		return block.LogsBloom.Test(address.Bytes())
+	})
+}
+
+// Range polling follows Rafał Leszko's go-livepeer block watcher (907247e74206).
+// Ranged logs rely on the provider returning complete history for the verified
+// candidate's chain. The pinned path links every block back to the anchor.
+func (o *PaymentObserver) payerChanges(ctx context.Context, prior, head *miniHeader, snapshot ChainSnapshot, continuous, ranged bool) (map[common.Address]bool, payerCacheUpdate) {
+	if !continuous {
+		return nil, resetPayers
+	}
+	distance := new(big.Int).Sub((*big.Int)(head.Number), (*big.Int)(prior.Number))
+	if !ranged && (distance.Cmp(big.NewInt(maxPayerGap)) > 0 ||
+		o.current.CurrentRound.Cmp(snapshot.CurrentRound) != 0 || o.current.addresses != snapshot.addresses) {
+		return nil, resetPayers
+	}
+	c := o.chain.Contracts
+	query := ethereum.FilterQuery{Addresses: []common.Address{snapshot.addresses.broker, snapshot.addresses.bonding, c.Controller}}
+	if ranged {
+		var topics []common.Hash
+		for binding, names := range payerEvents {
+			for _, name := range names {
+				topics = append(topics, c.abis[binding].Events[name].ID)
+			}
 		}
-		if bloom := block.LogsBloom; bloom == nil ||
-			bloom.Test(addresses[0].Bytes()) ||
-			bloom.Test(addresses[1].Bytes()) ||
-			bloom.Test(addresses[2].Bytes()) {
-			logs, err := o.chain.Contracts.RPC.ethereum.FilterLogs(ctx, ethereum.FilterQuery{BlockHash: &block.Hash, Addresses: addresses})
-			if err != nil {
-				return nil, true
+		slices.SortFunc(topics, func(a, b common.Hash) int { return bytes.Compare(a[:], b[:]) })
+		query.Topics = [][]common.Hash{slices.Compact(topics)}
+		if distance.Int64() > 1 {
+			query.FromBlock = new(big.Int).Add((*big.Int)(prior.Number), big.NewInt(1))
+			query.ToBlock = (*big.Int)(head.Number)
+		}
+	}
+	changed := make(map[common.Address]bool)
+	block := head
+	for remaining := distance.Int64(); remaining > 0; remaining-- {
+		from, to := (*big.Int)(block.Number).Uint64(), (*big.Int)(block.Number).Uint64()
+		hashes := map[uint64]common.Hash{to: block.Hash, to - 1: block.ParentHash}
+		if query.FromBlock != nil {
+			from = query.FromBlock.Uint64()
+		} else {
+			if remaining == 1 && block.ParentHash != prior.Hash {
+				return nil, resetPayers
+			}
+			query.BlockHash = &block.Hash
+		}
+		if query.FromBlock != nil || mayHavePayerLogs(block, query.Addresses) {
+			logs, err := c.RPC.ethereum.FilterLogs(ctx, query)
+			if err != nil || (ranged && logs == nil) {
+				return nil, resetPayers
 			}
 			for _, log := range logs {
-				if log.Removed || log.BlockHash != block.Hash || log.BlockNumber != (*big.Int)(block.Number).Uint64() || len(log.Topics) == 0 {
-					return nil, true
+				known := hashes[log.BlockNumber]
+				if log.BlockNumber < from || log.BlockNumber > to || log.BlockHash == (common.Hash{}) ||
+					(known != (common.Hash{}) && known != log.BlockHash) ||
+					(ranged && (len(log.Topics) == 0 || !slices.Contains(query.Topics[0], log.Topics[0]))) ||
+					c.collectPayerChange(log, snapshot.addresses, changed, ranged) {
+					return nil, resetPayers
 				}
-				if log.Address == addresses[2] {
-					// Proxy targets can change while all three public addresses stay fixed.
-					if log.Topics[0] == o.chain.Contracts.abis["controller"].Events["SetContractInfo"].ID {
-						return nil, true
-					}
-					continue
-				}
-				if log.Address == addresses[1] {
-					for _, name := range []string{"TranscoderActivated", "TranscoderDeactivated", "ParameterUpdate", "SetController"} {
-						if log.Topics[0] == bonding.Events[name].ID {
-							return nil, true
-						}
-					}
-					continue
-				}
-				for _, name := range []string{"DepositFunded", "ReserveFunded", "ReserveClaimed", "Withdrawal", "WinningTicketTransfer", "Unlock", "UnlockCancelled"} {
-					if log.Topics[0] == broker.Events[name].ID {
-						if len(log.Topics) < 2 {
-							return nil, true
-						}
-						changed[common.BytesToAddress(log.Topics[1].Bytes())] = true
-					}
-				}
-				if log.Topics[0] == broker.Events["SetController"].ID {
-					return nil, true
-				}
+				hashes[log.BlockNumber] = log.BlockHash
 			}
 		}
-		if remaining > 1 {
-			number := new(big.Int).Sub((*big.Int)(block.Number), big.NewInt(1))
-			parent, err := o.chain.Contracts.RPC.header(ctx, hexutil.EncodeBig(number))
-			if err != nil || parent.Number == nil || (*big.Int)(parent.Number).Cmp(number) != 0 || parent.Hash != block.ParentHash {
-				return nil, true
-			}
-			block = parent
+		if ranged || remaining == 1 {
+			break
 		}
+		number := new(big.Int).Sub((*big.Int)(block.Number), big.NewInt(1))
+		parent, err := c.RPC.header(ctx, hexutil.EncodeBig(number))
+		if err != nil || parent.Number == nil || (*big.Int)(parent.Number).Cmp(number) != 0 || parent.Hash != block.ParentHash {
+			return nil, resetPayers
+		}
+		block = parent
 	}
-	return changed, false
+	return changed, retainPayers
 }

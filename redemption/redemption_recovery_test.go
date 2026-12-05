@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,6 +168,8 @@ func TestRedemptionReplacementAndFinality(t *testing.T) {
 		winner := tc.winner
 		t.Run(fmt.Sprintf("winner=%d/success=%t", winner, tc.success), func(t *testing.T) {
 			f, s, ticket, c, key := newRecoveryTest(t, 4)
+			var calls atomic.Int64
+			c.Contracts.RPC.SetObserver(func(eth.RPCObservation) { calls.Add(1) })
 			f.Finalized = false
 			recoveryWorker(t, s, c, key, RedemptionOptions{Timeout: 30 * time.Millisecond, MaxReplacements: 1})
 			tickRecovery(t, s, c, key)
@@ -214,6 +217,12 @@ func TestRedemptionReplacementAndFinality(t *testing.T) {
 				require.Error(t, RetryRedemption(t.Context(), s, c.Contracts, tx.Hash()))
 			}
 			require.Len(t, f.Transactions(), 2)
+			if tc.success {
+				s = reopenRecoveryStore(t, s)
+				before := calls.Load()
+				require.Empty(t, processRecovery(t, s, c, key))
+				require.Equal(t, before, calls.Load(), "a finalized replacement nonce needs no idle chain probe")
+			}
 		})
 	}
 }

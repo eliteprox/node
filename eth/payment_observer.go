@@ -22,6 +22,14 @@ var ErrObservationUnavailable = errors.New("chain observation unavailable")
 // Arbitrum's L1 height can stay flat across many fresh L2 heads.
 const l1ProgressMaxAge = 60 * time.Second
 
+type payerCacheUpdate uint8
+
+const (
+	retainPayers payerCacheUpdate = iota
+	resetPayers
+	detachPayers
+)
+
 // PaymentObserver publishes complete canonical observations. Gaps and reorgs
 // rebuild state at the new hash instead of replaying uncertain event history.
 type PaymentObserver struct {
@@ -39,6 +47,9 @@ type PaymentObserver struct {
 	l1Progress        time.Time
 	l1HighWater       *big.Int
 	recipient         common.Address
+	balanceAccount    common.Address
+	onBalance         func(*big.Int)
+	balanceSampledAt  time.Time
 	lifecycle         context.Context
 	payers            map[payerKey]*payerEntry
 	payerReads        sync.WaitGroup
@@ -48,6 +59,11 @@ type PaymentObserver struct {
 func NewPaymentObserver(chain PaymentChain, requireL1 bool, recipient common.Address) *PaymentObserver {
 	chain.Observer = nil
 	return &PaymentObserver{chain: chain, interval: 5 * time.Second, maxAge: 30 * time.Second, now: time.Now, requireL1: requireL1 || chain.Contracts.RPC.requireL1, recipient: recipient}
+}
+
+// ObserveRedeemerBalance installs the local wallet's metrics callback before Run.
+func (o *PaymentObserver) ObserveRedeemerBalance(account common.Address, observe func(*big.Int)) {
+	o.balanceAccount, o.onBalance = account, observe
 }
 
 // Run has one service-owned caller. Every RPC inherits the service lifetime.
@@ -97,15 +113,14 @@ func (o *PaymentObserver) Status() ObserverStatus {
 	reason := o.viewRejection(o.current, o.l1Progress)
 	healthy := reason == ""
 	tracked, failed := o.recipient != (common.Address{}), o.current.recipientErr != nil
-	if healthy {
-		switch {
-		case !tracked:
-			reason = "recipient_untracked"
-		case failed:
-			reason = "recipient_activity_check_failed"
-		case !o.current.recipientActive:
-			reason = "recipient_inactive"
-		}
+	switch {
+	case !healthy:
+	case !tracked:
+		reason = "recipient_untracked"
+	case failed:
+		reason = "recipient_activity_check_failed"
+	case !o.current.recipientActive:
+		reason = "recipient_inactive"
 	}
 	status := ObserverStatus{
 		ObservedAt: o.current.observedAt, ContactAt: o.contact, HeadProgressAt: o.progress, L1ProgressAt: o.l1Progress,
@@ -199,6 +214,7 @@ func (o *PaymentObserver) refresh(ctx context.Context) error {
 	o.contact = o.now()
 	prior := o.header
 	gap, continuous := false, false
+	optimized := false
 	if head.Hash == (common.Hash{}) || head.Number == nil {
 		o.mu.Unlock()
 		return ErrObservationUnavailable
@@ -212,6 +228,9 @@ func (o *PaymentObserver) refresh(ctx context.Context) error {
 		}
 		gap = head.Hash != prior.Hash && distance.Cmp(big.NewInt(1)) > 0
 		continuous = distance.Cmp(big.NewInt(1)) == 0 && head.ParentHash == prior.Hash
+		optimized = o.chain.Contracts.RPC.arbitrumOne && head.Hash != prior.Hash &&
+			(*big.Int)(prior.Number).IsUint64() && (*big.Int)(head.Number).IsUint64() &&
+			distance.Sign() > 0 && distance.Cmp(big.NewInt(maxPayerGap)) <= 0
 		if head.Hash != prior.Hash && !gap && (distance.Sign() == 0 || head.ParentHash != prior.Hash) {
 			o.generation++
 		}
@@ -235,15 +254,70 @@ func (o *PaymentObserver) refresh(ctx context.Context) error {
 		o.mu.Unlock()
 		return err
 	}
+	previous := o.current
+	watchPayers := false
+	if optimized && (gap || continuous) {
+		_, watchPayers = o.prunePayers(at)
+	}
 	o.mu.Unlock()
-	if gap {
-		// A polling gap does not itself orphan the retained observation. Prove
-		// its anchor before keeping it available during the pinned backfill.
-		anchor, err := o.chain.Contracts.RPC.header(ctx, hexutil.EncodeBig((*big.Int)(prior.Number)))
-		continuous = err == nil && anchor.Hash == prior.Hash && anchor.Number != nil && (*big.Int)(anchor.Number).Cmp((*big.Int)(prior.Number)) == 0
-		if !continuous {
+	balanceDue := o.balanceAccount != (common.Address{}) && o.onBalance != nil && at.Sub(o.balanceSampledAt) >= time.Minute
+	anchorProven := false
+	if optimized {
+		var changed map[common.Address]bool
+		update := detachPayers
+		if watchPayers {
+			changed, update = o.payerChanges(ctx, prior, head, previous, true, true)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s, anchor, balance, err := o.arbitrumSnapshot(ctx, prior, head, previous, balanceDue)
+		anchorProven = anchor == prior.Hash
+		displaced := anchor != (common.Hash{}) && anchor != prior.Hash
+		if displaced {
 			o.invalidate()
 		}
+		if err == nil {
+			if displaced || (!gap && !continuous) || s.CurrentRound.Cmp(previous.CurrentRound) != 0 {
+				update = resetPayers
+			}
+			if err := o.publish(ctx, prior, head, s, at, blockTime, changed, update, false); err != nil {
+				return err
+			}
+			if balanceDue {
+				o.reportBalance(at, balance)
+			}
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// When the aggregate failed, rebuild from pinned reads and refetch payer
+	// values on demand. The legacy path still proves its own canonical head.
+	return o.refreshPinned(ctx, prior, head, at, blockTime, gap, continuous, optimized, anchorProven, balanceDue)
+}
+
+func (o *PaymentObserver) refreshPinned(ctx context.Context, prior, head *miniHeader, at, blockTime time.Time, gap, continuous, discardPayers, anchorProven, balanceDue bool) error {
+	rebuild := false
+	if anchorProven {
+		continuous = true
+	} else if gap || discardPayers {
+		var err error
+		continuous, err = o.checkRetainedHeader(ctx, prior)
+		rebuild = err != nil && !o.Status().Healthy
+		if err != nil && (!rebuild || ctx.Err() != nil) {
+			return err
+		}
+	}
+	rpc := o.chain.Contracts.RPC
+	verified := false
+	if rpc.arbitrumOne && prior != nil && !rebuild {
+		defer func() {
+			if !verified && ctx.Err() == nil {
+				_, _ = o.checkRetainedHeader(ctx, prior)
+			}
+		}()
 	}
 	s, err := o.chain.snapshotAt(ctx, head)
 	if err != nil {
@@ -260,16 +334,62 @@ func (o *PaymentObserver) refresh(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	changed, reset := o.payerChanges(ctx, prior, head, s, continuous)
-	if gap && reset {
-		o.invalidate()
+	var changed map[common.Address]bool
+	update := resetPayers
+	if !discardPayers && !rebuild {
+		changed, update = o.payerChanges(ctx, prior, head, s, continuous, false)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if gap && update == resetPayers {
+			o.invalidate()
+		}
 	}
 	// Hash-pinned logs can outlive their canonical block, even on a reset.
-	canonical, err := o.chain.Contracts.RPC.header(ctx, hexutil.EncodeBig((*big.Int)(head.Number)))
-	if err != nil || canonical.Hash != head.Hash {
-		o.invalidate()
+	verified, err = rpc.matchesHeader(ctx, head)
+	if err != nil {
+		return err
+	}
+	if !verified {
+		if !rpc.arbitrumOne {
+			o.invalidate()
+		}
 		return ErrObservationUnavailable
 	}
+	// Separate height lookups can come from different backends. Retire the
+	// prior generation when publishing a gap recovery without ancestry proof.
+	revokePrior := rebuild || (discardPayers && gap && continuous && !anchorProven)
+	if err := o.publish(ctx, prior, head, s, at, blockTime, changed, update, revokePrior); err != nil {
+		return err
+	}
+	if remaining := o.interval - o.now().Sub(at); balanceDue && remaining > 0 {
+		sample, cancel := context.WithTimeout(ctx, remaining)
+		defer cancel()
+		var balance *hexutil.Big
+		if rpc.ethereum.Client().CallContext(sample, &balance, "eth_getBalance", o.balanceAccount, s.blockReference) != nil {
+			balance = nil
+		}
+		o.reportBalance(at, (*big.Int)(balance))
+	}
+	return nil
+}
+
+func (o *PaymentObserver) checkRetainedHeader(ctx context.Context, prior *miniHeader) (bool, error) {
+	matches, err := o.chain.Contracts.RPC.matchesHeader(ctx, prior)
+	if err == nil && !matches {
+		o.invalidate()
+	}
+	return matches, err
+}
+
+func (o *PaymentObserver) reportBalance(at time.Time, balance *big.Int) {
+	o.balanceSampledAt = at
+	if balance != nil {
+		o.onBalance(balance)
+	}
+}
+
+func (o *PaymentObserver) publish(ctx context.Context, prior, head *miniHeader, s ChainSnapshot, at, blockTime time.Time, changed map[common.Address]bool, update payerCacheUpdate, revokePrior bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -286,14 +406,24 @@ func (o *PaymentObserver) refresh(ctx context.Context) error {
 	if o.viewRejection(s, l1Progress) != "" {
 		return ErrObservationUnavailable
 	}
+	if revokePrior {
+		o.generation++
+		s.generation = o.generation
+	}
 	if prior == nil {
 		// Tie the deadline to the clock that established the progress baseline.
 		o.startedOnL1 = head.L1BlockNumber != nil
 	}
-	for key, entry := range o.payers {
-		if _, affected := changed[key.payer]; reset || affected {
-			entry.version++
-			entry.valid, entry.failure = false, nil
+	if update == detachPayers {
+		// Reads started during a skipped query can finish for their existing
+		// waiters on the prior snapshot without advancing the cache.
+		clear(o.payers)
+	} else {
+		for key, entry := range o.payers {
+			if _, affected := changed[key.payer]; update == resetPayers || affected {
+				entry.version++
+				entry.valid, entry.failure = false, nil
+			}
 		}
 	}
 	o.current, o.header = s, head
