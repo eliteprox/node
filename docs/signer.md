@@ -55,16 +55,20 @@ and configure TLS termination at the proxy.
 
 ## Configure discovery
 
-Set `Orchestrators` to orchestrator or standalone [discovery](discovery.md)
-base URLs to query. Both expose the same inventory API. Local or private sources
-also need [destination grants](configuration.md#destination-grants). For example:
+Set `Orchestrators` (`--orchestrators`) to orchestrator or standalone
+[discovery](discovery.md) base URLs to query. Both expose the same inventory
+API. Local or private sources also need
+[destination grants](configuration.md#destination-grants). For example:
 
 ```toml
 Orchestrators = ["http://127.0.0.1:8935"]
 DiscoveryGrants = ["127.0.0.1:8935"]
 ```
 
-The signer appends `/discovery` to static base URLs and uses webhook URLs unchanged.
+The signer appends `/discovery` to static base URLs and uses webhook URLs as
+provided. For URLs with query parameters, see the
+[discovery source URL rules](discovery.md#sources-and-cache).
+
 It polls at startup and every `DiscoveryRefreshInterval` (positive, default `5m`).
 Inventory fetches have a five-second timeout and a 3 MiB limit. Failed polls retain
 the last inventory until `DiscoveryMaxFailedRefreshes` consecutive failures
@@ -97,8 +101,9 @@ Use the [credential-file rules](configuration.md#credential-files) for URL and
 header secrets; private destinations need `DiscoveryGrants`.
 
 GET at the webhook URL returns `[{"address":"https://orch.example.com/discovery"}]`.
-Addresses are complete HTTP(S) discovery URLs without credentials, queries, or
-fragments. Invalid addresses and extra fields are ignored.
+Addresses are complete HTTP(S) discovery URLs and can include query parameters.
+Credentials and fragments are invalid. Invalid addresses and extra fields are
+ignored.
 
 Fetches run at startup and every positive `OrchestratorWebhookRefreshInterval`
 (default `5m`), with a three-second timeout, 1 MiB limit, and no redirects.

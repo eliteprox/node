@@ -26,12 +26,36 @@ type Entry[R Runner] struct {
 	Runners      []R    `json:"runners"`
 }
 
-// ValidateURL checks discovery base URLs, retaining deployment paths.
+// ValidateURL checks the orchestrator address in a discovery response.
 func ValidateURL(u *url.URL) error {
-	if destination.ValidateURL(u) != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if ValidateEndpointURL(u) != nil || u.RawQuery != "" {
 		return errors.New("discovery URL must be absolute HTTP(S) without credentials, query or fragment")
 	}
 	return nil
+}
+
+// ValidateEndpointURL checks the URL used to fetch a discovery response.
+func ValidateEndpointURL(u *url.URL) error {
+	if destination.ValidateURL(u) != nil || u.User != nil || u.Fragment != "" || u.ForceQuery && u.RawQuery == "" {
+		return errors.New("discovery URL must be absolute HTTP(S) without credentials, an empty query, or a fragment")
+	}
+	if strings.ContainsFunc(u.RawQuery, func(r rune) bool { return r <= ' ' || r == '\x7f' }) {
+		return errors.New("discovery URL query contains an unescaped space or control character")
+	}
+	return nil
+}
+
+// StaticEndpoint adds /discovery to a base URL if needed.
+func StaticEndpoint(u *url.URL) (*url.URL, error) {
+	if err := ValidateEndpointURL(u); err != nil {
+		return nil, err
+	}
+	endpoint := u.Clone()
+	if endpoint.RawQuery == "" {
+		endpoint.RawPath = strings.TrimRight(endpoint.EscapedPath(), "/") + "/discovery"
+		endpoint.Path, _ = url.PathUnescape(endpoint.RawPath)
+	}
+	return endpoint, nil
 }
 
 func Read(body io.Reader) ([]byte, error) {

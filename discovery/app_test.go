@@ -88,6 +88,7 @@ func TestDiscoveryConfigDefaultsAndPrecedence(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	out, err := execute(t, "--config=", "--print-config")
 	require.NoError(t, err)
+	require.NotContains(t, out, "\nNodes =")
 	for _, value := range []string{`Listen = "127.0.0.1:8939"`, `MetricsListen = "127.0.0.1:8940"`, `AdvertiseNodes = true`, `AdvertiseRunners = true`, `MaxFailedRefreshes = 6`, `RefreshInterval = "5m0s"`} {
 		require.Contains(t, out, value)
 	}
@@ -111,6 +112,9 @@ func TestDiscoveryConfigDefaultsAndPrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out, `Listen = "unsafe@[::]:8939"`)
 	require.Contains(t, out, `MetricsListen = "unsafe@0.0.0.0:8940"`)
+	out, err = execute(t, "--nodes=", "--print-config")
+	require.NoError(t, err)
+	require.Contains(t, out, "\nNodes = []")
 }
 
 func TestDiscoveryInvalidConfig(t *testing.T) {
@@ -119,7 +123,8 @@ func TestDiscoveryInvalidConfig(t *testing.T) {
 		{"--metrics-listen="}, {"--metrics-listen=0.0.0.0:8940"},
 		{"--listen="}, {"--listen=[::]:8939"},
 		{"--nodes=ftp://child.example"}, {"--nodes=https://user:secret@child.example"},
-		{"--nodes=https://child.example?token=secret"}, {"--nodes=https://child.example#fragment"}, {"--runner-config=unused"},
+		{"--nodes=https://child.example?"}, {"--nodes=https://child.example?x=1#fragment"}, {"--runner-config=unused"},
+		{"--nodes=https://child.example?region=west coast"},
 	} {
 		for _, mode := range []string{"--print-config", "--dump"} {
 			out, err := execute(t, append(args, "--config=", mode)...)
@@ -216,28 +221,44 @@ func TestDiscoveryDumpResults(t *testing.T) {
 
 func TestDiscoveryDumpConfiguration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	paths := make(chan string, 3)
+	const query = "?orchestrator=0x1111111111111111111111111111111111111111&tag=a%2Fb&tag=c%20d"
+	const fileEndpoint = "/file%2Fdeploy/%64iscovery"
+	requests := make(chan string, 3)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths <- r.URL.Path
+		requests <- r.RequestURI
 		_, _ = io.WriteString(w, "[]")
 	}))
 	defer upstream.Close()
 	config := filepath.Join(t.TempDir(), "discovery.toml")
-	require.NoError(t, os.WriteFile(config, fmt.Appendf(nil, "Nodes = [%q]\nGrants = [%q]\nAdvertiseNodes = false\n", upstream.URL+"/file", strings.TrimPrefix(upstream.URL, "http://")), 0600))
-	for _, source := range []string{"file", "env", "cli"} {
-		if source == "env" {
+	require.NoError(t, os.WriteFile(config, fmt.Appendf(nil, "Nodes = [%q]\nGrants = [%q]\n", upstream.URL+fileEndpoint+query, strings.TrimPrefix(upstream.URL, "http://")), 0600))
+	printed, err := execute(t, "--print-config", "--config", config)
+	require.NoError(t, err)
+	require.Contains(t, printed, upstream.URL+fileEndpoint+"?REDACTED")
+	require.NotContains(t, printed, "orchestrator=")
+	schema := discoverySchema(t)
+	for _, tc := range []struct{ source, request, advertised string }{
+		{"file", fileEndpoint + query, "/file%2Fdeploy"},
+		{"env", "/env/discovery", "/env"},
+		{"cli", "/cli/catalog/" + query, "/cli/catalog/"},
+	} {
+		if tc.source == "env" {
 			t.Setenv("LIVEPEER_DISCOVERY_NODES", upstream.URL+"/env")
 		}
 		args := []string{"--dump", "--config", config}
-		if source == "cli" {
-			args = append(args, "--nodes", upstream.URL+"/cli")
+		if tc.source == "cli" {
+			args = append(args, "--nodes", upstream.URL+tc.request)
 		}
 		out, err := execute(t, args...)
 		require.NoError(t, err)
-		require.Equal(t, "[]\n", out)
+		require.NoError(t, validateDiscoveryJSON(t, schema, []byte(out)))
+		var entries []struct{ Nodes []discoveryNode }
+		require.NoError(t, json.Unmarshal([]byte(out), &entries))
+		require.Len(t, entries, 1)
+		require.Len(t, entries[0].Nodes, 1)
+		require.Equal(t, upstream.URL+tc.advertised, entries[0].Nodes[0].URL)
 		select {
-		case path := <-paths:
-			require.Equal(t, "/"+source+"/discovery", path)
+		case request := <-requests:
+			require.Equal(t, tc.request, request)
 		default:
 			t.Fatal("configured source was not queried")
 		}

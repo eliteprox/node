@@ -84,16 +84,22 @@ func (s *Service) SetDiscovery(orchestrators []*url.URL, grants ...string) error
 	}
 	urls := make([]*url.URL, 0, len(orchestrators))
 	for _, candidate := range orchestrators {
-		if err := discovery.ValidateURL(candidate); err != nil {
+		endpoint, err := discovery.StaticEndpoint(candidate)
+		if err != nil {
 			return err
 		}
-		parsed := candidate.Clone()
-		parsed.RawPath = strings.TrimRight(parsed.EscapedPath(), "/") + "/discovery"
-		parsed.Path, _ = url.PathUnescape(parsed.RawPath)
-		urls = append(urls, parsed)
+		urls = append(urls, endpoint)
 	}
 	client := policy.Client()
 	client.Timeout = 5 * time.Second
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		previous := via[len(via)-1].URL
+		if previous.RawQuery != "" && (previous.Scheme != req.URL.Scheme || previous.Host != req.URL.Host) {
+			req.Header.Del("Referer")
+		}
+		return checkRedirect(req, via)
+	}
 	s.collector.Close()
 	s.collector = &discovery.Collector[discoveredRunner]{Client: client, MaxFailures: s.collector.MaxFailures, Observe: s.metrics.Discovery}
 	if s.orchWebhook == nil {

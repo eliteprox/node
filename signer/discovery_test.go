@@ -223,7 +223,7 @@ func TestSignerDiscoveryReplacement(t *testing.T) {
 	previousCollector := s.collector
 	tracker := new(discoveryCloseTracker)
 	previous.Transport = tracker
-	for _, invalid := range []*url.URL{nil, testURL(t, "file:///discovery"), testURL(t, "https://user:password@orch.example"), testURL(t, "https://orch.example?token=secret"), testURL(t, "https://orch.example?"), testURL(t, "https://orch.example#fragment")} {
+	for _, invalid := range []*url.URL{nil, testURL(t, "file:///discovery"), testURL(t, "https://user:password@orch.example"), testURL(t, "https://orch.example?"), testURL(t, "https://orch.example?x=1#fragment")} {
 		require.Error(t, s.SetDiscovery([]*url.URL{invalid}))
 		require.Same(t, previous, s.collector.Client)
 	}
@@ -234,6 +234,31 @@ func TestSignerDiscoveryReplacement(t *testing.T) {
 	require.NoError(t, s.SetDiscovery(nil))
 	require.Equal(t, 503, discoveryResponse(s, "").Code)
 	require.True(t, tracker.closed)
+}
+
+func TestSignerDiscoveryRedirectReferer(t *testing.T) {
+	const source = "https://catalog%CF%83.example/start?token=private"
+	for _, tc := range []struct{ name, location, referer string }{
+		{"same origin", "/inventory", source},
+		{"different port", "https://catalogσ.example:8443/inventory", ""},
+		{"different hostname", "https://catalogς.example/inventory", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newService(nil)
+			defer s.Close()
+			require.NoError(t, s.SetDiscovery([]*url.URL{testURL(t, source)}))
+			var referer string
+			s.collector.Client.Transport = webhookTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/start" {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.location}}, Body: http.NoBody}, nil
+				}
+				referer = r.Referer()
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+			})
+			require.Equal(t, http.StatusOK, discoveryResponse(s, "").Code)
+			require.Equal(t, tc.referer, referer)
+		})
+	}
 }
 
 func TestSignerDiscoveryFreshnessMerge(t *testing.T) {

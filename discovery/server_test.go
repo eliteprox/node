@@ -173,11 +173,22 @@ func TestDiscoveryBoundedConcurrencyAndPartialResults(t *testing.T) {
 }
 
 func TestDiscoverySources(t *testing.T) {
-	s := discoveryTestServer(t, "https://child.example/", "https://child.example")
-	require.Len(t, s.urls, 1)
-	encoded := discoveryTestServer(t, "https://child.example/deploy%2F/", "https://child.example/deploy%2F")
-	require.Len(t, encoded.urls, 1)
-	require.Equal(t, "https://child.example/deploy%2F", encoded.urls[0].String())
+	const base = "https://child.example"
+	const catalog = base + "/catalog?orchestrator="
+	sources := []string{base, base + "/", base + "/deploy%2F/", base + "/deploy%2F", catalog + "a", catalog + "a", catalog + "b"}
+	s := discoveryTestServer(t, sources...)
+	requests := make(chan string, len(sources))
+	s.collector.Client.Transport = discoveryRoundTrip(func(r *http.Request) (*http.Response, error) {
+		requests <- r.URL.RequestURI()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+	})
+	s.collector.Refresh(t.Context(), false)
+	close(requests)
+	var queried []string
+	for uri := range requests {
+		queried = append(queried, uri)
+	}
+	require.ElementsMatch(t, []string{"/discovery", "/deploy%2F/discovery", "/catalog?orchestrator=a", "/catalog?orchestrator=b"}, queried)
 }
 
 func TestDiscoveryFailureThreshold(t *testing.T) {

@@ -205,6 +205,25 @@ func loadSignerParams(t *testing.T, args []string, config string) (Params, error
 	return p, err
 }
 
+func TestSignerDiscoveryEndpointConfiguration(t *testing.T) {
+	const endpoint = "https://catalog.example/deployment/discovery?orchestrator=0x1111111111111111111111111111111111111111"
+	cli, err := loadSignerParams(t, []string{"--orchestrators", endpoint}, "")
+	require.NoError(t, err)
+	file, err := loadSignerParams(t, nil, fmt.Sprintf("Orchestrators = [%q]\n", endpoint))
+	require.NoError(t, err)
+	for _, p := range []Params{cli, file} {
+		require.Len(t, p.Orchestrators, 1)
+		require.Equal(t, endpoint, p.Orchestrators[0].Value.String())
+	}
+	const invalid = "https://catalog.example/discovery?token=private#fragment"
+	_, cliErr := loadSignerParams(t, []string{"--orchestrators", invalid}, "")
+	_, fileErr := loadSignerParams(t, nil, fmt.Sprintf("Orchestrators = [%q]\n", invalid))
+	for _, err := range []error{cliErr, fileErr} {
+		require.ErrorContains(t, err, "invalid --orchestrators entry")
+		require.NotContains(t, err.Error(), "token=private")
+	}
+}
+
 func TestSignerDiscoveryGrantConfiguration(t *testing.T) {
 	for _, test := range []struct {
 		name   string

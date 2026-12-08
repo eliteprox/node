@@ -2,12 +2,25 @@ package shared
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestStaticEndpointQuery(t *testing.T) {
+	configured := &url.URL{
+		Scheme: "https", Host: "catalog.example", Path: "/inventory", ForceQuery: true, RawQuery: "orchestrator=one",
+	}
+	endpoint, err := StaticEndpoint(configured)
+	require.NoError(t, err)
+	require.Equal(t, "https://catalog.example/inventory?orchestrator=one", endpoint.String())
+	configured.RawQuery += "\t"
+	_, err = StaticEndpoint(configured)
+	require.ErrorContains(t, err, "control character")
+}
 
 type record struct {
 	URL      string `json:"url"`
@@ -42,6 +55,7 @@ func TestDecodeValidation(t *testing.T) {
 		{"missing timestamp", envelope(`{"url":"https://r.example","app":"test"}`), 0, true},
 		{"wrong timestamp type", envelope(`{"url":"https://r.example","app":"test","observed_at":123}`), 0, true},
 		{"bad address", strings.ReplaceAll(envelope(valid), "https://orch.example", "file:///bad"), 0, true},
+		{"address with query", strings.ReplaceAll(envelope(valid), "https://orch.example", "https://orch.example?orchestrator=test"), 0, true},
 		{"wrong runner list", `[{"address":"https://orch.example","runners":{}}]`, 0, true},
 		{"trailing JSON", envelope(valid) + `[]`, 0, true}, {"null", "null", 0, true},
 		{"before skew", envelope(candidate(now.Add(ClockSkew - time.Nanosecond).Format(time.RFC3339Nano))), 1, false},

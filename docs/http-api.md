@@ -88,11 +88,14 @@ directly using the advertised URL before opening a session.
 Known fields must use the documented casing and types. Discovery skips malformed
 records, including duplicate keys and invalid Unicode.
 Discovery preserves runner records and omits null or empty `openapi_url` values.
+
 `nodes` lists successfully queried, non-evicted sources, and `queried_at` records
-each source's last successful query time. Empty node and runner lists are omitted.
-With neither to advertise, discovery
-returns `[]`. See [discovery setup](discovery.md) for caching,
-advertising switches, limits, and metrics.
+each source's last successful query time. The advertised `url` omits the source
+query and a final `/discovery` path segment, including percent-encoded spellings.
+Other paths and trailing slashes are retained. Empty node and runner lists are
+omitted. With neither to advertise, discovery returns `[]`. See
+[discovery setup](discovery.md) for caching, advertising switches, limits, and
+metrics.
 
 `observed_at` is an RFC3339 timestamp, allowing fractional seconds. Orchestrators
 stamp local runners at response time; discovery preserves that timestamp.

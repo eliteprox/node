@@ -138,8 +138,8 @@ func (p Params) Validate() error {
 		return errors.New("--eth-usd-feed requires positive --eth-usd-max-age")
 	}
 	for _, endpoint := range p.discoveryURLs() {
-		if err := discovery.ValidateURL(endpoint); err != nil {
-			return errors.New("--orchestrators must contain absolute HTTP or HTTPS URLs without credentials, query or fragment")
+		if err := discovery.ValidateEndpointURL(endpoint); err != nil {
+			return fmt.Errorf("invalid --orchestrators entry: %w", err)
 		}
 	}
 	if _, err := destination.New("signer-discovery", p.DiscoveryGrants); err != nil {
