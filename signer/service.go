@@ -225,6 +225,7 @@ type discoveredGPU struct {
 type discoveredRunner struct {
 	ObservedAt        string         `json:"observed_at"`
 	URL               string         `json:"url"`
+	OpenAPIURL        string         `json:"openapi_url,omitempty"`
 	App               string         `json:"app"`
 	Version           string         `json:"version,omitempty"`
 	Metadata          string         `json:"metadata,omitempty"`
@@ -244,6 +245,8 @@ type discoveredRunner struct {
 func (r discoveredRunner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
+
+func (r discoveredRunner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }
 
 type discoveredOrchestrator struct {
 	discovery.Entry[discoveredRunner]

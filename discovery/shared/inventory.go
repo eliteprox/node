@@ -84,6 +84,13 @@ func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 			if _, err := destination.ParseURL(endpoint); err != nil || app == "" {
 				continue
 			}
+			if r, ok := any(runner).(interface{ DiscoveryOpenAPIURL() string }); ok {
+				if link := r.DiscoveryOpenAPIURL(); link != "" {
+					if _, err := destination.ParseURL(link); err != nil {
+						continue
+					}
+				}
+			}
 			observed, err := time.Parse(time.RFC3339Nano, stamp)
 			if err != nil || observed.After(now.Add(ClockSkew)) {
 				continue

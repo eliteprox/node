@@ -40,6 +40,9 @@ func TestDiscoverySchema(t *testing.T) {
 	envelope := func(record string) string {
 		return `[{"address":"https://orch.example/deployment","runners":[` + record + `]}]`
 	}
+	withOpenAPIURL := func(link string) string {
+		return envelope(strings.TrimSuffix(runner, "}") + `,"openapi_url":"` + link + `"}`)
+	}
 	for _, test := range []struct {
 		name, body string
 		valid      bool
@@ -52,6 +55,19 @@ func TestDiscoverySchema(t *testing.T) {
 		{"metadata", metadata, true},
 		{"metadata with empty runners", `[{"nodes":[],"runners":[]}]`, true},
 		{"minimal runner", envelope(runner), true},
+		{"OpenAPI URL", withOpenAPIURL("https://docs.example/openapi.json?version=2"), true},
+		{"scoped IPv6 OpenAPI URL", withOpenAPIURL("https://[fe80::1%25en0]/openapi.json"), true},
+		{"scoped IPv6 OpenAPI URL with space in path", withOpenAPIURL("https://[fe80::1%25en0]/open api.json"), true},
+		{"scoped IPv6 OpenAPI URL with colon in zone", withOpenAPIURL("https://[fe80::1%25en0:1]/openapi.json"), true},
+		{"scoped IPv6 OpenAPI URL with escaped slash in zone", withOpenAPIURL("https://[fe80::1%25en0%2Fother]/openapi.json"), false},
+		{"scoped IPv4-mapped OpenAPI URL", withOpenAPIURL("https://[::ffff:192.0.2.1%25en0]/openapi.json"), true},
+		{"scoped IPv6 OpenAPI URL with invalid address", withOpenAPIURL("https://[fe80:::1%25en0]/openapi.json"), false},
+		{"scoped IPv6 OpenAPI URL with too many groups", withOpenAPIURL("https://[1:2:3:4:5:6:7::8%25en0]/openapi.json"), false},
+		{"relative OpenAPI URL", withOpenAPIURL("/openapi.json"), false},
+		{"OpenAPI URL with space in host", withOpenAPIURL("https://docs example/openapi.json"), false},
+		{"OpenAPI URL with invalid escape", withOpenAPIURL("https://docs.example/%zz"), false},
+		{"OpenAPI URL with invalid port", withOpenAPIURL("https://docs.example:bad/openapi.json"), false},
+		{"scoped IPv6 OpenAPI URL with invalid escape", withOpenAPIURL("https://[fe80::1%25en0]/%zz"), false},
 		{"IPv6 with port", strings.ReplaceAll(envelope(runner), "orch.example", "[::1]:8935"), true},
 		{"mixed-case schemes", strings.ReplaceAll(envelope(runner), "https://", "hTtPs://"), true},
 		{"mixed-case node scheme", strings.ReplaceAll(metadata, "https://", "HtTp://"), true},
@@ -117,6 +133,19 @@ func TestDiscoverySchema(t *testing.T) {
 			}
 		})
 	}
+	t.Run("missing OpenAPI URL", func(t *testing.T) {
+		for _, field := range []string{"", `,"openapi_url":null`, `,"openapi_url":""`} {
+			input := envelope(strings.TrimSuffix(runner, "}") + field + `,"extension":1.234567890123456789e10}`)
+			entries, err := shared.Decode[discoveryRunner]([]byte(input), time.Now())
+			require.NoError(t, err, field)
+			require.Len(t, entries[0].Runners, 1)
+			body, err := json.Marshal(entries)
+			require.NoError(t, err)
+			require.NotContains(t, string(body), `"openapi_url"`)
+			require.Contains(t, string(body), `"extension":1.234567890123456789e10`)
+			require.NoError(t, validateDiscoveryJSON(t, schema, body))
+		}
+	})
 	t.Run("empty address fragment", func(t *testing.T) {
 		want := strings.Replace(envelope(runner), `/deployment"`, `/deployment%23"`, 1)
 		input := []byte(strings.Replace(want, `/deployment%23"`, `/deployment%23#"`, 1))
@@ -144,6 +173,9 @@ func TestDiscoveryRunnerValidation(t *testing.T) {
 		{"Unicode case alias", `"capacity_used":1,"capacity_uſed":9`, false},
 		{"nested Unicode case alias", `"price_info":{"price_usd":0.1,"price_uſd":0.9}`, false},
 		{"optional field case", `"Mode":"persistent"`, false},
+		{"OpenAPI URL case", `"OpenAPI_URL":"https://docs.example/openapi.json"`, false},
+		{"OpenAPI URL number", `"openapi_url":1`, false},
+		{"OpenAPI URL scheme", `"openapi_url":"file:///openapi.json"`, false},
 		{"duplicate field", `"capacity":1,"capacity":2`, false},
 		{"duplicate extension field", `"extension":{"x":1,"x":2}`, false},
 		{"invalid Unicode", `"extension":"\ud800"`, false},

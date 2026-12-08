@@ -188,19 +188,18 @@ func (s *Server) discoveryResponse() []discoveryResponseEntry {
 	return result
 }
 
-// discoveryRunner retains the full upstream record, including extension fields
-// and exact numeric values, while exposing the identity used by the shared codec.
+// discoveryRunner retains upstream fields and exact numeric values while exposing
+// the fields used by the shared codec.
 type discoveryRunner struct {
 	URL        string `json:"url"`
 	App        string `json:"app"`
 	ObservedAt string `json:"observed_at"`
+	OpenAPIURL string `json:"openapi_url"`
 	data       json.RawMessage
 }
 
-// Validate known fields without changing forwarded records or extensions.
-func validRunnerFields(data []byte, prefix string) bool {
-	var fields map[string]json.RawMessage
-	if jsonv2.Unmarshal(data, &fields) != nil || fields == nil {
+func validRunnerFields(fields map[string]json.RawMessage, prefix string) bool {
+	if fields == nil {
 		return false
 	}
 	for name, value := range fields {
@@ -218,6 +217,8 @@ func validRunnerFields(data []byte, prefix string) bool {
 			if value[0] != '"' || jsonv2.Unmarshal(value, &stamp) != nil {
 				return false
 			}
+		case prefix == "" && match("openapi_url"):
+			// The typed field is validated when the record is decoded.
 		case prefix == "" && (match("url") || match("app") || match("version") || match("metadata") || match("mode")) ||
 			prefix == "gpu" && (match("id") || match("name")) ||
 			prefix == "price_info" && (match("currency") || match("unit")):
@@ -242,7 +243,8 @@ func validRunnerFields(data []byte, prefix string) bool {
 				return false
 			}
 		case prefix == "" && (match("gpu") || match("price_info")):
-			if !validRunnerFields(value, key) {
+			var nested map[string]json.RawMessage
+			if jsonv2.Unmarshal(value, &nested) != nil || !validRunnerFields(nested, key) {
 				return false
 			}
 		default:
@@ -256,7 +258,8 @@ func validRunnerFields(data []byte, prefix string) bool {
 }
 
 func (r *discoveryRunner) UnmarshalJSON(data []byte) error {
-	if !validRunnerFields(data, "") {
+	var fields map[string]json.RawMessage
+	if jsonv2.Unmarshal(data, &fields) != nil || !validRunnerFields(fields, "") {
 		return errors.New("invalid discovery runner fields")
 	}
 	type identity discoveryRunner
@@ -264,8 +267,17 @@ func (r *discoveryRunner) UnmarshalJSON(data []byte) error {
 	if err := jsonv2.Unmarshal(data, &value); err != nil {
 		return err
 	}
+	if value.OpenAPIURL == "" && fields["openapi_url"] != nil {
+		delete(fields, "openapi_url")
+		data, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		value.data = data
+	} else {
+		value.data = append(json.RawMessage(nil), data...)
+	}
 	*r = discoveryRunner(value)
-	r.data = append(json.RawMessage(nil), data...)
 	return nil
 }
 
@@ -274,6 +286,8 @@ func (r discoveryRunner) MarshalJSON() ([]byte, error) { return r.data, nil }
 func (r discoveryRunner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
+
+func (r discoveryRunner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }
 
 type discoveryEntry = discovery.Entry[discoveryRunner]
 type discoveryResponseEntry struct {

@@ -580,9 +580,11 @@ func TestValidationBeforeStartup(t *testing.T) {
 
 func TestStaticRunnerTOML(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runners.toml")
+	const schemaURL = "https://docs.example/openapi.json"
 	config := `[[Runners]]
 ID = "r"
 RunnerURL = "https://runner.example/base"
+OpenAPIURL = "` + schemaURL + `"
 App = "test"
 HealthCode = 204
 [Runners.GPU]
@@ -600,8 +602,11 @@ Unit = "fixed"
 	require.NoError(t, loadStatic(path, registry))
 	runner := registry.apps["r"]
 	require.Equal(t, 204, runner.HealthCode)
+	require.Equal(t, schemaURL, registry.Discovery()[0].Runners[0].OpenAPIURL)
 	require.Equal(t, "1.5", runner.USDQuote.Price.String())
 	require.Equal(t, &runnerGPU{ID: "0", Name: "H100", VRAMMB: 80000}, runner.GPU)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(config, schemaURL, "/openapi.json", 1)), 0600))
+	require.ErrorContains(t, loadStatic(path, registry), "openapi_url must be an absolute HTTP or HTTPS URL")
 	for _, price := range []string{"", "Price = 0\n", "Price = 0.0\n"} {
 		require.NoError(t, os.WriteFile(path, []byte(strings.Replace(config, "Price = 1.5\n", price, 1)), 0600))
 		require.ErrorContains(t, loadStatic(path, registry), "positive")

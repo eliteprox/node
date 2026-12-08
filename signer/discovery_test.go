@@ -29,8 +29,9 @@ func discoveryResponse(s *Service, query string) *httptest.ResponseRecorder {
 
 func TestSignerDiscovery(t *testing.T) {
 	const recipient = "0x111111111111111111111111111111111111AbCd"
+	const schemaURL = "https://docs.example/schema%2fv2?format=json"
 	const orchestratorField = `"orchestrator":"` + recipient + `",`
-	const advertised = `[{"address":"http://localhost:9000",` + orchestratorField + `"runners":[{"url":"http://localhost:9000/app","observed_at":"2026-01-01T00:00:00Z","app":"retained","version":"v1","metadata":"model-x","mode":"single-shot","gpu":{"id":"0","name":" H100 ","vram_mb":80000},"capacity":3,"capacity_used":1,"capacity_available":2,"price_info":{"price":10,"price_usd":0.1,"currency":"wei","unit":"fixed"}},{"url":"http://localhost:9000/cpu","observed_at":"2026-01-01T00:00:00Z","app":"cpu","mode":"single-shot","capacity":1,"price_info":{"price":1,"currency":"wei","unit":"fixed"}}]}]`
+	const advertised = `[{"address":"http://localhost:9000",` + orchestratorField + `"runners":[{"url":"http://localhost:9000/app","observed_at":"2026-01-01T00:00:00Z","app":"retained","version":"v1","metadata":"model-x","openapi_url":"` + schemaURL + `","mode":"single-shot","gpu":{"id":"0","name":" H100 ","vram_mb":80000},"capacity":3,"capacity_used":1,"capacity_available":2,"price_info":{"price":10,"price_usd":0.1,"currency":"wei","unit":"fixed"}},{"url":"http://localhost:9000/cpu","observed_at":"2026-01-01T00:00:00Z","app":"cpu","mode":"single-shot","capacity":1,"price_info":{"price":1,"currency":"wei","unit":"fixed"}}]}]`
 	const otherRecipient = "0x2222222222222222222222222222222222222222"
 	const missingRecipient = "0x3333333333333333333333333333333333333333"
 	const maxBytes = 3 << 20
@@ -43,13 +44,15 @@ func TestSignerDiscovery(t *testing.T) {
 			`"price":10,`, `"price":"10",`,
 			`"price_usd":0.1,`, `"price_usd":"0.1",`,
 			`"price":1,`, `"price":"1","price_usd":null,`,
-			`"app":"cpu",`, `"app":"cpu","version":null,"metadata":null,"gpu":null,"capacity_used":null,"capacity_available":null,`,
+			`"app":"cpu",`, `"app":"cpu","openapi_url":null,"version":null,"metadata":null,"gpu":null,"capacity_used":null,"capacity_available":null,`,
 		).Replace(advertised),
-		"metadata":  `[{"nodes":[]}]`,
-		"truncated": `[{"address":`,
-		"max-size":  advertised + strings.Repeat(" ", maxBytes-len(advertised)),
-		"oversized": advertised + strings.Repeat(" ", maxBytes+1-len(advertised)),
-		"invalid":   `[{"address":"file:///invalid","runners":[{"url":"http://localhost/app","app":"example"}]},{"address":"https://orch.example","runners":[{"url":"http://localhost/app"},{"app":"example"}]}]`,
+		"metadata":      `[{"nodes":[]}]`,
+		"truncated":     `[{"address":`,
+		"max-size":      advertised + strings.Repeat(" ", maxBytes-len(advertised)),
+		"oversized":     advertised + strings.Repeat(" ", maxBytes+1-len(advertised)),
+		"invalid":       `[{"address":"file:///invalid","runners":[{"url":"http://localhost/app","app":"example"}]},{"address":"https://orch.example","runners":[{"url":"http://localhost/app"},{"app":"example"}]}]`,
+		"bad-openapi":   strings.Replace(advertised, schemaURL, "/openapi.json", 1),
+		"empty-openapi": strings.Replace(advertised, `"app":"cpu",`, `"app":"cpu","openapi_url":"",`, 1),
 	}
 	var connections atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +119,8 @@ func TestSignerDiscovery(t *testing.T) {
 		{[]string{"max-size"}, "", 200, []string{"retained", "cpu"}},
 		{[]string{"denied", "failed", "malformed", "good"}, "", 200, []string{"retained", "cpu"}},
 		{[]string{"collected"}, "", 200, []string{"retained", "cpu"}},
+		{[]string{"bad-openapi"}, "", 200, []string{"cpu"}},
+		{[]string{"empty-openapi"}, "", 200, []string{"retained", "cpu"}},
 		{[]string{"lenient"}, "", 200, []string{"retained", "cpu"}},
 		{[]string{"good"}, "app=missing&app=retained&gpu=L40S&gpu=H100", 200, []string{"retained"}},
 		{[]string{"good"}, "app=cpu", 200, []string{"cpu"}},
@@ -155,6 +160,11 @@ func TestSignerDiscovery(t *testing.T) {
 			require.Equal(t, recipient, result[0].Orchestrator)
 			want := slices.DeleteFunc(slices.Clone(expected[0].Runners), func(r discoveredRunner) bool { return !slices.Contains(test.apps, r.App) })
 			require.Equal(t, want, result[0].Runners, "preserve advertised fields and URLs")
+			require.NotContains(t, w.Body.String(), `"openapi_url":null`)
+			require.NotContains(t, w.Body.String(), `"openapi_url":""`)
+			if slices.Contains(test.sources, "collected") {
+				require.Contains(t, w.Body.String(), `"openapi_url":"`+schemaURL+`"`)
+			}
 		})
 	}
 	t.Run("multiple orchestrators", func(t *testing.T) {

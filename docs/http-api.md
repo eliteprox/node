@@ -28,11 +28,17 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 SDK revisions and fixture setup are documented in
 [development](development.md#sdk-integration-fixtures).
 
-Each heartbeat supplies a full `apps` snapshot for the owning runner. Each app
-has `id`, `app`, `version`, and `runner_url`, plus `mode`, `proxy`, `capacity`,
+A heartbeat can use top-level app fields for one app or supply a full `apps`
+snapshot. Mixing the two formats returns HTTP 400. Each snapshot entry has
+`id`, `app`, `version`, and `runner_url`, plus `mode`, `proxy`, `capacity`,
 `price_info`, `status`, `metadata`, `gpu`, and `session_ids` as needed. Top-level
 `version` is the runner SDK version; `apps[].version` is the application version.
 Capacity defaults to one; price units and currencies are trimmed and lowercased.
+
+Set `apps[].openapi_url` to a client-reachable absolute HTTP(S) URL for the app's
+OpenAPI JSON document. Single-app heartbeats use top-level `openapi_url`.
+To clear the link in a later heartbeat, omit the field or send `null` or an empty string.
+For static runners, set `OpenAPIURL` in the runner configuration.
 
 Runners send a strictly increasing uint64 `seq` after registration with
 each heartbeat. Successful responses echo the `seq`. Rejected `seq` values do
@@ -70,18 +76,21 @@ orchestrator's public HTTP(S) base URL in `address` and its Ethereum address in
   {"address": "https://orch.example.com:8935",
    "orchestrator": "0x1111111111111111111111111111111111111111",
    "runners": [
-     {"url": "https://orch.example.com:8935/apps/a1/app", "app": "example", "observed_at": "2026-10-22T18:05:00Z"}
+     {"url": "https://orch.example.com:8935/apps/a1/app", "app": "example", "observed_at": "2026-10-22T18:05:00Z",
+      "openapi_url": "https://docs.example.com/example/openapi.json"}
    ]}
 ]
 ```
 
 Runner records represent ready apps and carry mode, capacity, prices, and optional
-metadata/GPU fields.
+metadata, GPU, and `openapi_url` fields. Clients can fetch the OpenAPI document
+directly using the advertised URL before opening a session.
 Known fields must use the documented casing and types. Discovery skips malformed
 records, including duplicate keys and invalid Unicode.
-Discovery preserves complete runner records. `nodes` lists successfully queried,
-non-evicted sources, and `queried_at` records each source's last successful query
-time. Empty node and runner lists are omitted. With neither to advertise, discovery
+Discovery preserves runner records and omits null or empty `openapi_url` values.
+`nodes` lists successfully queried, non-evicted sources, and `queried_at` records
+each source's last successful query time. Empty node and runner lists are omitted.
+With neither to advertise, discovery
 returns `[]`. See [discovery setup](discovery.md) for caching,
 advertising switches, limits, and metrics.
 
