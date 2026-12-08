@@ -61,6 +61,9 @@ func TestHTTPAdmissionIdentityCapacityAndScope(t *testing.T) {
 	s, b := boundStore(t, "redeemer", "chain", Limits{Pending: 2, PerRecipient: 1})
 	calls := 0
 	handler := HandlerWithAuthorization(s, func(http.ResponseWriter, *http.Request, *TicketJSON) bool { calls++; return true })
+	feeEstimate := httptest.NewRecorder()
+	handler.ServeHTTP(feeEstimate, httptest.NewRequest(http.MethodGet, "/fee-estimate", nil))
+	require.Equal(t, http.StatusNotFound, feeEstimate.Code)
 	submit := func(req TicketRequest) *httptest.ResponseRecorder {
 		raw, err := json.Marshal(req)
 		require.NoError(t, err)

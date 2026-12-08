@@ -346,8 +346,50 @@ func (s *RedeemerDB) delivery(ctx context.Context, t *pm.SignedTicket, phase str
 	return err
 }
 
-func (s *RedeemerDB) unsettledLiability(ctx context.Context, tx *sql.Tx, payer common.Address) (*big.Int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`, payer.Hex())
+// AvailableCollateral checks both funding limits against the same settlement watermark.
+func (s *RedeemerDB) AvailableCollateral(ctx context.Context, payer, recipient common.Address, funds pm.PayerFunds) (*big.Int, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var number sql.NullInt64
+	var hash sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT number,hash FROM (SELECT 1) LEFT JOIN collateral_watermark ON id=1").Scan(&number, &hash); err != nil {
+		return nil, err
+	}
+	if !coversCollateralWatermark(funds.Snapshot, number, hash) {
+		return nil, eth.ErrObservationUnavailable
+	}
+	collateral := new(big.Int).Add(funds.Deposit, funds.Reserve)
+	return availableCollateral(ctx, tx, payer, recipient, funds.Reserve, collateral)
+}
+
+func availableCollateral(ctx context.Context, tx *sql.Tx, payer, recipient common.Address, reserve, collateral *big.Int) (*big.Int, error) {
+	recipientPending, err := unsettledLiability(ctx, tx, payer, recipient)
+	if err != nil {
+		return nil, err
+	}
+	payerPending, err := unsettledLiability(ctx, tx, payer, common.Address{})
+	if err != nil {
+		return nil, err
+	}
+	recipientAvailable := recipientPending.Sub(reserve, recipientPending)
+	payerAvailable := payerPending.Sub(collateral, payerPending)
+	if recipientAvailable.Cmp(payerAvailable) < 0 {
+		return recipientAvailable, nil
+	}
+	return payerAvailable, nil
+}
+
+func unsettledLiability(ctx context.Context, tx *sql.Tx, payer, recipient common.Address) (*big.Int, error) {
+	query := `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
+	args := []any{payer.Hex()}
+	if recipient != (common.Address{}) {
+		query += " AND w.recipient=?"
+		args = append(args, recipient.Hex())
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

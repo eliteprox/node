@@ -10,6 +10,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/internal/observability"
+	"github.com/livepeer/node/pm"
 )
 
 func paymentPrice(price priceInfo) (int64, bool) {
@@ -40,10 +41,21 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request, appID string,
 	if err != nil {
 		observability.Outcome(r, paymentAppOutcome(err))
 		s.logger.Warn("payment challenge failed", "event", "payment_challenge", "operation", "challenge", "runner_id", s.registry.identity(appID, manifest).Runner, "app_id", appID, "outcome", paymentOutcome(err), "error_kind", observability.ErrorKind(err))
-		fail(w, 502, "payment challenge unavailable")
+		failPaymentChallenge(w, err, http.StatusBadGateway, "payment challenge unavailable")
 		return
 	}
 	writeJSON(w, http.StatusPaymentRequired, challenge)
+}
+
+func failPaymentChallenge(w http.ResponseWriter, err error, status int, message string) {
+	switch {
+	case errors.Is(err, pm.ErrPayerUnavailable):
+		fail(w, http.StatusBadRequest, pm.ErrPayerUnavailable.Error())
+	case errors.Is(err, errQuoteUnpayable):
+		fail(w, http.StatusBadRequest, errQuoteUnpayable.Error())
+	default:
+		fail(w, status, message)
+	}
 }
 
 func (s *Server) paidReceipt(w http.ResponseWriter, r *http.Request, appID string, price priceInfo) (string, bool) {
@@ -224,7 +236,11 @@ func (s *Server) refreshPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	challenge, err := s.payment.RefreshChallenge(r.Context(), request.ManifestID, ethcommon.HexToAddress(request.PayerAddress), s.registry.service)
 	if err != nil {
-		fail(w, 404, "payment challenge not found")
+		if errors.Is(err, ErrMissingChallenge) || errors.Is(err, ErrInvalidPayment) {
+			fail(w, http.StatusNotFound, "payment challenge not found")
+		} else {
+			failPaymentChallenge(w, err, http.StatusBadGateway, "payment challenge unavailable")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, challenge)

@@ -27,6 +27,7 @@ import (
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/nodeconfig"
 	"github.com/livepeer/node/nodeconfig/migrations"
+	"github.com/livepeer/node/pm"
 	"github.com/livepeer/node/redemption"
 	"github.com/spf13/cobra"
 )
@@ -68,7 +69,11 @@ type Params struct {
 	Controller                *ethcommon.Address `name:"controller-address"`
 	WeiPerUSD                 *big.Rat
 	TicketFaceValue           *uint256.Int
-	TicketWinProb             *uint256.Int
+	TicketWinProb             *uint256.Int  `optional:"true" descr:"Legacy setting accepted for compatibility"`
+	MaxTicketEV               *big.Rat      `name:"max-ticket-ev" descr:"Maximum quoted EV per ticket in wei; defaults to the stock signer limit"`
+	MaxBatchEV                *big.Rat      `name:"max-batch-ev" descr:"Maximum quoted EV per payment batch in wei; defaults to the stock signer limit"`
+	MeteredTicketSeconds      *int64        `min:"1" descr:"Seconds of quoted usage per metered ticket; defaults to 3"`
+	PayerDepositMultiplier    *int64        `min:"1" descr:"Signer deposit multiplier; defaults to 1"`
 	RunnerGrants              []string      `optional:"true" descr:"Private runner IP[:port] or CIDR grants"`
 	SessionProxyGrants        []string      `optional:"true" descr:"Private session proxy IP[:port] or CIDR grants"`
 	HealthGrants              []string      `optional:"true" descr:"Private static runner health IP[:port] or CIDR grants"`
@@ -80,7 +85,28 @@ type Params struct {
 }
 
 func (p Params) paymentsRequested() bool {
-	return p.RedeemerURL != nil || p.Account != nil || p.OrchestratorAddress != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerDB != "" || p.RPCURL != nil || p.RPCURLFile != "" || p.ChainID != nil || p.Controller != nil || p.WeiPerUSD != nil || p.ETHUSDFeed != nil || p.TicketFaceValue != nil || p.TicketWinProb != nil || p.RedeemerMaxFeePerGas != nil
+	return p.RedeemerURL != nil || p.Account != nil || p.OrchestratorAddress != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerDB != "" || p.RPCURL != nil || p.RPCURLFile != "" || p.ChainID != nil || p.Controller != nil || p.WeiPerUSD != nil || p.ETHUSDFeed != nil || p.TicketFaceValue != nil || p.TicketWinProb != nil || p.RedeemerMaxFeePerGas != nil ||
+		p.MaxTicketEV != nil || p.MaxBatchEV != nil || p.MeteredTicketSeconds != nil || p.PayerDepositMultiplier != nil
+}
+
+func (p Params) ticketSizing() TicketSizing {
+	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	if p.ChainID != nil && *p.ChainID == 42161 {
+		sizing.MinFaceValue = arbitrumRedemptionFeeWei + 1
+	}
+	if p.MaxTicketEV != nil {
+		sizing.MaxTicketEV = p.MaxTicketEV
+	}
+	if p.MaxBatchEV != nil {
+		sizing.MaxBatchEV = p.MaxBatchEV
+	}
+	if p.MeteredTicketSeconds != nil {
+		sizing.MeteredTicketSeconds = *p.MeteredTicketSeconds
+	}
+	if p.PayerDepositMultiplier != nil {
+		sizing.DepositMultiplier = *p.PayerDepositMultiplier
+	}
+	return sizing
 }
 
 func (p Params) Validate() error {
@@ -107,8 +133,8 @@ func (p Params) Validate() error {
 		if p.OrchestratorAddress != nil && *p.OrchestratorAddress == (ethcommon.Address{}) {
 			return errors.New("--orchestrator-address must be a nonempty Ethereum address")
 		}
-		if (p.RedeemerURL == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "") || p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil || p.TicketWinProb == nil {
-			return errors.New("on-chain payment requires --redeemer-db, LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, --ticket-face-value and --ticket-win-prob")
+		if (p.RedeemerURL == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "") || p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil {
+			return errors.New("on-chain payment requires --redeemer-db, LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
 		}
 		if p.RedeemerURL != nil {
 			if _, err := redemption.RedeemerURL(p.RedeemerURL); err != nil {
@@ -127,11 +153,14 @@ func (p Params) Validate() error {
 		if *p.Controller == (ethcommon.Address{}) {
 			return errors.New("--controller-address must be a nonempty Ethereum address")
 		}
-		if *p.ChainID == 0 || p.TicketFaceValue.IsZero() || p.TicketWinProb.IsZero() {
-			return errors.New("--chain-id, --ticket-face-value and --ticket-win-prob must be positive")
+		if *p.ChainID == 0 || p.TicketFaceValue.IsZero() {
+			return errors.New("--chain-id and --ticket-face-value must be positive")
 		}
-		if p.TicketWinProb.Eq(new(uint256.Int).SetAllOne()) {
-			return errors.New("--ticket-win-prob must be less than 2^256 - 1")
+		if p.TicketWinProb != nil && (p.TicketWinProb.IsZero() || p.TicketWinProb.Eq(new(uint256.Int).SetAllOne())) {
+			return errors.New("--ticket-win-prob must be less than 2^256 - 1 and positive")
+		}
+		if err := p.ticketSizing().validate(); err != nil {
+			return err
 		}
 		if p.RedeemerTxTimeout <= 0 || p.RedeemerMaxTxReplacements < 0 {
 			return errors.New("--redeemer-tx-timeout must be positive and --redeemer-max-tx-replacements must be nonnegative")
@@ -298,6 +327,8 @@ func printConfig(ctx *boa.HookContext, p *Params, out io.Writer) error {
 		"RedeemerURL": &p.RedeemerURL, "RedeemerGrants": &p.RedeemerGrants, "MaxPendingTickets": &p.MaxPendingTickets, "MaxTicketsPerRecipient": &p.MaxTicketsPerRecipient, "RedeemerDB": &p.RedeemerDB, "ChainID": &p.ChainID, "RedeemerMaxFeePerGas": &p.RedeemerMaxFeePerGas,
 		"Controller": &p.Controller, "WeiPerUSD": &p.WeiPerUSD, "ETHUSDFeed": &p.ETHUSDFeed,
 		"PriceMaxAge": &p.PriceMaxAge, "TicketFaceValue": &p.TicketFaceValue, "TicketWinProb": &p.TicketWinProb,
+		"MaxTicketEV": &p.MaxTicketEV, "MaxBatchEV": &p.MaxBatchEV,
+		"MeteredTicketSeconds": &p.MeteredTicketSeconds, "PayerDepositMultiplier": &p.PayerDepositMultiplier,
 	}
 	for name, ptr := range values {
 		if !ctx.HasValue(ptr) {
@@ -423,9 +454,9 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			return err
 		}
 		observedChain.Observer = eth.NewPaymentObserver(paymentChain, p.Network == nodeconfig.Mainnet, recipient)
-		engine, err = NewPaymentEngine(redeemerDB, observedChain, recipient, p.TicketFaceValue.ToBig(), p.TicketWinProb.ToBig())
+		engine, err = NewAdaptivePaymentEngine(redeemerDB, observedChain, recipient, p.TicketFaceValue.ToBig(), p.ticketSizing())
 		if err != nil {
-			return fmt.Errorf("initialize payment engine (check --account, --ticket-face-value and --ticket-win-prob): %w", err)
+			return fmt.Errorf("initialize payment engine (check --account and ticket sizing settings): %w", err)
 		}
 	}
 	registry.proxyTemplate = p.ProxyURLTemplate

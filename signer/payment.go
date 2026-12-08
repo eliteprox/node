@@ -75,8 +75,8 @@ func (s *Service) preparePayment(ctx context.Context, paymentType, manifest stri
 	seconds := int64(1)
 	if paymentType == "live" {
 		if oldSequence < 0 {
-			seconds = 10
-			billableSecs = 10
+			seconds = pm.InitialLivePaymentSeconds
+			billableSecs = pm.InitialLivePaymentSeconds
 		} else {
 			seconds = max(int64(math.Ceil(now.Sub(state.LastUpdate).Seconds())), 1)
 		}

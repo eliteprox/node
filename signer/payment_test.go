@@ -112,6 +112,140 @@ func (c collateralChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address)
 	return pm.PayerFunds{Snapshot: snapshot, Deposit: big.NewInt(10), Reserve: big.NewInt(10), WithdrawRound: c.withdraw}, err
 }
 
+type adaptiveTestChain struct {
+	collateralChain
+	reserve int64
+}
+
+func (c *adaptiveTestChain) PayerFunds(ctx context.Context, payer, recipient ethcommon.Address) (pm.PayerFunds, error) {
+	funds, err := c.collateralChain.PayerFunds(ctx, payer, recipient)
+	funds.Deposit, funds.Reserve = big.NewInt(1e18), big.NewInt(c.reserve)
+	return funds, err
+}
+
+func TestAdaptiveQuotesWithSigner(t *testing.T) {
+	key, _, _ := testSignerKey(t)
+	store, err := orchestrator.OpenRedeemerDB(filepath.Join(t.TempDir(), "adaptive.sqlite"))
+	require.NoError(t, err)
+	defer store.Close()
+	const baseline = 1_053_105_365_065_039
+	chain := &adaptiveTestChain{collateralChain{new(big.Int)}, 1e18}
+	policy := pm.PayerPolicy{MaxTicketEV: big.NewRat(3e13, 1), MaxBatchEV: big.NewRat(3e15, 1), DepositMultiplier: 1}
+	engine, err := orchestrator.NewAdaptivePaymentEngine(store, chain, ethcommon.HexToAddress("0x1234"), big.NewInt(baseline), orchestrator.TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: 3})
+	require.NoError(t, err)
+	s := newService(key)
+	s.SetPaymentChain(chain)
+	s.payerPolicy = policy
+	now := time.Now()
+	quote := func(session, unit string, price int64) wire.OrchestratorInfo {
+		t.Helper()
+		_, err := engine.MakeChallenge(t.Context(), "runner", session, key.Address(), price, unit, "https://orch.example")
+		require.NoError(t, err)
+		info, err := engine.ChallengeInfo(session)
+		require.NoError(t, err)
+		return info
+	}
+	receive := func(draft draftPayment) error {
+		t.Helper()
+		payment, err := draft.Sign(t.Context(), key, nil)
+		require.NoError(t, err)
+		_, _, err = engine.Receive(t.Context(), "runner", string(draft.segment.ManifestID), payment.Payment, payment.SegCreds)
+		return err
+	}
+	for _, q := range []struct {
+		app     string
+		price   int64
+		tickets int
+	}{
+		{"ffmpeg", 1_426_507_434_855, 1},
+		{"kling", 201_304_703_112_642, 7},
+		{"ltx", 359_472_684_129_717, 12},
+		{"seedance", 528_436_228_972_348, 18},
+	} {
+		info := quote(q.app, "fixed", q.price)
+		draft, err := s.preparePayment(t.Context(), "fixed", q.app, info, paymentState{}, -1, now)
+		require.NoError(t, err)
+		require.Equal(t, q.tickets, draft.Usage.NumTickets)
+		require.NoError(t, receive(draft))
+		require.NoError(t, engine.Charge(t.Context(), q.app, now))
+		balance, err := engine.Balance(q.app)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, balance.Sign(), 0)
+		require.Less(t, balance.Cmp(big.NewRat(1, 1)), 0)
+	}
+	_, err = engine.MakeChallenge(t.Context(), "runner", "over", key.Address(), 3e15+1, "fixed", "https://orch.example")
+	require.ErrorContains(t, err, "within ticket EV and funding limits")
+
+	liveRecipient := ethcommon.HexToAddress("0x9876")
+	engine, err = orchestrator.NewAdaptivePaymentEngine(store, chain, liveRecipient, big.NewInt(baseline), orchestrator.TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: 3})
+	require.NoError(t, err)
+	live := quote("live", "seconds", 1e9)
+	cheaper := quote("cheaper", "seconds", 1e8)
+	require.Equal(t, live.TicketParams.FaceValue, cheaper.TicketParams.FaceValue)
+	require.Less(t, new(big.Int).SetBytes(cheaper.TicketParams.WinProb).Cmp(new(big.Int).SetBytes(live.TicketParams.WinProb)), 0)
+	open, err := s.preparePayment(t.Context(), "live", "live", live, paymentState{}, -1, now)
+	require.NoError(t, err)
+	require.Equal(t, 4, open.Usage.NumTickets)
+	chain.reserve = baseline // A single payout still fits, but the opening batch does not.
+	require.ErrorIs(t, receive(open), pm.ErrPayerUnavailable)
+	chain.reserve = 1e16
+	require.NoError(t, receive(open))
+	require.NoError(t, engine.Charge(t.Context(), "live", now))
+	for elapsed, count := range map[time.Duration]int{
+		3 * time.Second: 1, 6 * time.Second: 2, 300 * time.Second: 100,
+	} {
+		draft, err := s.preparePayment(t.Context(), "live", "live", live, open.State, 0, now.Add(elapsed))
+		require.NoError(t, err)
+		require.Equal(t, count, draft.Usage.NumTickets)
+	}
+	_, err = s.preparePayment(t.Context(), "live", "live", live, open.State, 0, now.Add(303*time.Second))
+	require.Error(t, err)
+	funds, err := chain.PayerFunds(t.Context(), key.Address(), liveRecipient)
+	require.NoError(t, err)
+	available, err := store.AvailableCollateral(t.Context(), key.Address(), liveRecipient, funds)
+	require.NoError(t, err)
+	chain.reserve = baseline/2 + funds.Reserve.Int64() - available.Int64()
+	_, err = engine.RefreshChallenge(t.Context(), "live", key.Address(), "https://orch.example")
+	require.NoError(t, err)
+	refreshed, err := engine.ChallengeInfo("live")
+	require.NoError(t, err)
+	require.Equal(t, int64(baseline/2)/int64(open.Usage.NumTickets), new(big.Int).SetBytes(refreshed.TicketParams.FaceValue).Int64())
+	draft, err := s.preparePayment(t.Context(), "live", "live", refreshed, open.State, 0, now.Add(5*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, 1, draft.Usage.NumTickets, "the carried two seconds of credit pay part of the top-up")
+	require.NoError(t, receive(draft))
+	require.NoError(t, engine.Charge(t.Context(), "live", now.Add(15*time.Second)))
+
+	chain.reserve = 1e18
+	for _, tc := range []struct {
+		session  string
+		duration int64
+		opening  int
+		topUps   [2]int
+	}{{"three", 3, 4, [2]int{1, 2}}, {"five", 5, 2, [2]int{1, 2}}, {"ten", 10, 1, [2]int{1, 1}}} {
+		engine, err = orchestrator.NewAdaptivePaymentEngine(store, chain, liveRecipient, big.NewInt(baseline), orchestrator.TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: tc.duration})
+		require.NoError(t, err)
+		info := quote(tc.session, "seconds", 1e9)
+		draft, err := s.preparePayment(t.Context(), "live", tc.session, info, paymentState{}, -1, now)
+		require.NoError(t, err)
+		require.Equal(t, tc.opening, draft.Usage.NumTickets)
+		require.NoError(t, receive(draft))
+		require.NoError(t, engine.Charge(t.Context(), tc.session, now))
+		state := draft.State
+		for i, elapsed := range []time.Duration{3200 * time.Millisecond, 9800 * time.Millisecond} {
+			at := now.Add(elapsed)
+			require.NoError(t, engine.Charge(t.Context(), tc.session, at))
+			next, err := s.preparePayment(t.Context(), "live", tc.session, info, state, int64(state.SequenceNumber), at)
+			require.NoError(t, err)
+			require.Equal(t, tc.topUps[i], next.Usage.NumTickets, "cadence %ds at %s", tc.duration, elapsed)
+			require.NoError(t, receive(next))
+			state = next.State
+		}
+		require.NoError(t, engine.Charge(t.Context(), tc.session, now.Add(20*time.Second)))
+		require.ErrorIs(t, engine.Charge(t.Context(), tc.session, now.Add(35*time.Second)), orchestrator.ErrInsufficientBalance)
+	}
+}
+
 func TestRecipientReservesWinningLiabilityAcrossConcurrentSessions(t *testing.T) {
 	key, _, _ := testSignerKey(t)
 	store, err := orchestrator.OpenRedeemerDB(filepath.Join(t.TempDir(), "recipient.sqlite"))

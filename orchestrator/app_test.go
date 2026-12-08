@@ -105,6 +105,7 @@ func TestPaidHTTPStartup(t *testing.T) {
 			address := fmt.Sprintf("http://127.0.0.1:%d", mainPort)
 			p := paymentKeystoreParams(t, "http://127.0.0.1:1")
 			p.HeartbeatInterval = time.Second
+			p.TicketFaceValue, p.TicketWinProb = uint256.NewInt(100), nil
 			p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
 			key, err := eth.OpenKeystoreFile(p.KeystoreFile, p.KeystorePasswordFile)
 			require.NoError(t, err)
@@ -216,6 +217,8 @@ func TestPaidHTTPStartup(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, recipient.Bytes(), info.Address)
 			require.Equal(t, recipient.Bytes(), info.TicketParams.Recipient)
+			require.Equal(t, uint64(100), new(big.Int).SetBytes(info.TicketParams.FaceValue).Uint64())
+			require.Equal(t, uint64(3), new(big.Int).Quo(new(big.Int).Mul(new(big.Int).SetBytes(info.TicketParams.WinProb), big.NewInt(100)), maxWinProb).Uint64())
 			require.Eventually(t, func() bool {
 				ready, err := client.Get(metricsURL + "/readyz")
 				if err != nil {

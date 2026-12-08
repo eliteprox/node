@@ -13,8 +13,8 @@
       "Session": "manifest",
       "Round": 5,
       "AuthExpiration": 2000000000,
-      "Random": "c9ea77c660280ee4b98869238e67b642270b03d3c754ce737fced0dbcc900cf3",
-      "Commitment": "0x919c6a0ded2b13dc2a36d35d86e95efe5485e491aaef48dad356a016c47fb394",
+      "Random": "ff358bf2cbddaf2731ae0397a1018ce3693d01c376d6dc082c514d17700267c7",
+      "Commitment": "0x49242636a44f588039c4cb5840f89f09b51b0feeb2aeb964590c80d62056c2f8",
       "Token": "d2913fedef229250d33b8075857113b8a2389003c8921d1e3f0dc7f47e5ffb8a"
     },
     {
@@ -28,8 +28,8 @@
       "Session": "runner/session-2",
       "Round": 4096,
       "AuthExpiration": 2100000001,
-      "Random": "ea16f47ac2e48ed1198a2d9ef20a48806fad253d7332b65b1f0acf6e2ffe96d8",
-      "Commitment": "0x8bc2bc825f02abe55d7d86d821fab0391a79990babb8b03057aa80b2184d2308",
+      "Random": "9a9a8a054e88e2e29bf96a7a51bbe312f164c3feb3a3b5d03fa4e430beb3a4d2",
+      "Commitment": "0xa1ae3643bd37d74af5fb043afca30440aa17953fd7202ff9fe583feda1336c4c",
       "Token": "dbff885b3b27681d39f80efc1c001b62dabb4bd5c2025ea7f5794105ac67c016"
     },
     {
@@ -43,8 +43,8 @@
       "Session": "s",
       "Round": 1,
       "AuthExpiration": 1,
-      "Random": "ce17e478b8864fc19e65f9102467916e0b9c16ec423789c275caa3e82306b292",
-      "Commitment": "0x6407d4377963bfd6fe062f8c3511196b776fff6e577b43e2f4297ac1ea623c24",
+      "Random": "6dedf64656cdd5c5d078166917173d4b31958c1860985971c724c51f0c5f0ab1",
+      "Commitment": "0xc1bae85c32eda3f9ac3f605db6399ee95198340d047b1b9f7accbd97e33d09d4",
       "Token": "1f06377654537f6a715d860457df6996630ec333f90178ea29b0bb6dd7fd6f5a"
     }
   ]

@@ -127,8 +127,7 @@ For paid operation, select an on-chain `Network` and supply:
   [Ethereum keystores](configuration.md#ethereum-keystores).
 - `RPCURLFile` or `LIVEPEER_ORCHESTRATOR_RPC_URL`: RPC credential.
 - `ChainID` and `Controller` for custom networks.
-- `TicketFaceValue` and `TicketWinProb`: positive uint256 ticket parameters.
-  The winning probability must be less than `2^256 - 1`.
+- `TicketFaceValue`: baseline payout for a winning ticket in wei.
 - Exactly one conversion source: `WeiPerUSD` or `ETHUSDFeed` (Arbitrum supplies a feed).
 
 The payment database has a [default path](configuration.md); `RedeemerDB` /
@@ -141,6 +140,32 @@ tickets credit the orchestrator.
 Incomplete paid configuration fails startup. The orchestrator address must be active
 on the configured chain. Runner prices use USD per hour for live work or USD per
 fixed request. Hourly discovery prices are normalized to USD and wei per second.
+
+Node sizes tickets when it issues or refreshes paid session parameters. It
+starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
+by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve
+after locally known unsettled wins. The payer's deposit plus that reserve must
+also cover the batch and their unsettled wins across all recipients in the
+payment database.
+Available reserve must cover every ticket winning in a fixed-price quote or a
+metered session's ten-second opening batch. On receipt, Node checks that funding
+and queue capacity can cover the full batch, including for metered top-ups.
+Only winning tickets count toward outstanding liability after admission.
+
+Set `TicketFaceValue` high enough to cover typical redemption costs on your
+chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
+a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
+On Arbitrum One, Node requires a payout above that estimated cost. The redeemer
+checks the actual transaction cost estimate again before submitting.
+
+Fixed-price quotes use the fewest tickets that cover the price at the funded
+face value, up to 100. If rounding at an EV ceiling rules out every batch at
+that face value, Node tries a smaller payout that can encode the exact EV.
+Metered tickets target `MeteredTicketSeconds` seconds of quoted usage (default
+3). The signer bills elapsed time and carries forward credit. Set `MaxTicketEV`
+and `MaxBatchEV` to match the signer's limits, in wei. Their defaults are
+`3000000000000` and `20000000000000`. Node accepts legacy `TicketWinProb`
+configuration. Ticket odds are calculated from expected value and face value.
 
 `WeiPerUSD` sets a fixed conversion. Alternatively, set `ETHUSDFeed` to a
 Chainlink-compatible ETH/USD feed on the payment chain. The feed is checked

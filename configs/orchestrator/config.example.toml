@@ -21,8 +21,8 @@ HealthGrants = []
 # To retain other cookies, omit "Cookie" from ExcludedHeaders.
 # ExcludedCookies = ["CF_Authorization"] # Remove only the named cookies from app requests.
 
-# Paid operation requires an on-chain network, account password, RPC, face
-# value, winning probability, and one conversion source.
+# Paid operation requires an on-chain network, account password, RPC, baseline
+# ticket face value, and one conversion source.
 # Runner prices are USD per hour or per fixed request. Choose WeiPerUSD
 # for a fixed conversion OR ETHUSDFeed for an ETH/USD feed on the payment
 # chain. The fee ceiling and PriceMaxAge are optional. See docs/orchestrator.md.
@@ -43,10 +43,13 @@ HealthGrants = []
 # WeiPerUSD = "1000000000000000"
 # ETHUSDFeed = "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612" # Arbitrum default.
 # PriceMaxAge = "2h"
-# Ticket EV is approximately 2e11 wei; a 100-ticket batch fits the signer
-# default 2e13 wei cap. Fund sufficient deposit and recipient-claimable reserve.
-# TicketFaceValue = "400000000000"
-# TicketWinProb = "57896044618658097711785492504343953926634992332820282019728792003956564819967"
+# Budget 1.2e13 wei for an Arbitrum redemption. A 0.5% gas target gives this
+# baseline payout, in wei.
+# TicketFaceValue = "2400000000000000"
+# MaxTicketEV = "3000000000000"
+# MaxBatchEV = "20000000000000"
+# MeteredTicketSeconds = 3
+# PayerDepositMultiplier = 1
 
 # Remote redemption: set a public recipient address and omit local wallet/tx settings.
 # OrchestratorAddress = "0xYOUR_REGISTERED_ORCHESTRATOR"

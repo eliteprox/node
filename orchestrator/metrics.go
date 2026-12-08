@@ -237,7 +237,7 @@ func paymentOutcome(err error) string {
 		return "already_charged"
 	case errors.Is(err, ErrInsufficientBalance):
 		return "insufficient_balance"
-	case errors.Is(err, ErrInvalidPayment), errors.Is(err, pm.ErrPayerUnavailable):
+	case errors.Is(err, ErrInvalidPayment), errors.Is(err, pm.ErrPayerUnavailable), errors.Is(err, errQuoteUnpayable):
 		return "rejected"
 	case errors.Is(err, ErrMissingChallenge):
 		return "missing_challenge"

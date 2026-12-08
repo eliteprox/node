@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"math/big"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -13,16 +14,16 @@ import (
 // Ported from go-livepeer/pm/recipient.go at bd645a09266833fb859053445d9ac85846330756.
 // Originally by Yondon Fu, with parameter authentication by Nico Vergauwen:
 // 3159761196f5cafca93cdd6b6b40bead5e4ce80c and 5933bc2cfd57a54799d355aa7c78aa1094074c42.
-// Preserve the HMAC inputs and their encoding: this derives the private lottery
-// value and authenticates the advertised parameters without persisting them.
+// Length-prefix variable-width integers so the HMAC authenticates each value
+// while deriving the private lottery value without persisting the parameters.
 func (e *PaymentEngine) recipientRand(seed *big.Int, payer ethcommon.Address, faceValue *big.Int, winProb *big.Int, expirationBlock *big.Int, price *big.Rat, ticketExpirationParams *pm.TicketExpirationParams) *big.Int {
 	h := hmac.New(sha256.New, e.secret[:])
-	msg := append(seed.Bytes(), payer.Bytes()...)
-	msg = append(msg, faceValue.Bytes()...)
-	msg = append(msg, winProb.Bytes()...)
-	msg = append(msg, expirationBlock.Bytes()...)
-	msg = append(msg, price.Num().Bytes()...)
-	msg = append(msg, price.Denom().Bytes()...)
+	msg := payer.Bytes()
+	for _, value := range []*big.Int{seed, faceValue, winProb, expirationBlock, price.Num(), price.Denom()} {
+		field := value.Bytes()
+		msg = binary.AppendUvarint(msg, uint64(len(field)))
+		msg = append(msg, field...)
+	}
 	msg = append(msg, ticketExpirationParams.AuxData()...)
 	h.Write(msg)
 	return new(big.Int).SetBytes(h.Sum(nil))

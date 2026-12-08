@@ -50,8 +50,9 @@ func (s *RedeemerDB) configure() {
 	})
 }
 
-func (s *RedeemerDB) storeWinningTickets(ctx context.Context, payer common.Address, randHash common.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot) error {
-	err := s.StoreWinningTickets(ctx, payer, randHash, collateral, tickets, snapshot)
+func (s *RedeemerDB) storeWinningTickets(ctx context.Context, payer common.Address, randHash common.Hash, funds pm.PayerFunds, tickets []*pm.SignedTicket, funding *redemption.ReceiptFunding) error {
+	collateral := new(big.Int).Add(funds.Deposit, funds.Reserve)
+	err := s.StoreFundedWinningTickets(ctx, payer, randHash, collateral, tickets, funds.Snapshot, funding)
 	if errors.Is(err, redemption.ErrExposedRandomness) {
 		return ErrInvalidPayment
 	}

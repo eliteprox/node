@@ -18,6 +18,7 @@ import (
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/pm"
 	"github.com/livepeer/node/pm/wire"
+	"github.com/livepeer/node/redemption"
 )
 
 var maxWinProb = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
@@ -34,6 +35,7 @@ type PaymentEngine struct {
 	recipient     ethcommon.Address
 	faceValue     *big.Int
 	winProb       *big.Int
+	sizing        *TicketSizing
 	secret        [32]byte
 	authSecret    [32]byte
 	sessions      map[string]*paymentSession
@@ -58,10 +60,22 @@ type paymentSession struct {
 }
 
 func NewPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcommon.Address, faceValue, winProb *big.Int) (*PaymentEngine, error) {
-	if store == nil || chain == nil || recipient == (ethcommon.Address{}) || faceValue == nil || faceValue.Sign() <= 0 || winProb == nil || winProb.Sign() <= 0 || winProb.Cmp(maxWinProb) >= 0 {
+	if winProb == nil || winProb.Sign() <= 0 || winProb.Cmp(maxWinProb) >= 0 {
 		return nil, errors.New("invalid payment engine configuration")
 	}
-	e := &PaymentEngine{store: store, chain: chain, recipient: recipient, faceValue: new(big.Int).Set(faceValue), winProb: new(big.Int).Set(winProb), sessions: make(map[string]*paymentSession), ticketNonces: make(map[string]*recipientNonces), lastSeenBlock: new(big.Int)}
+	e, err := newPaymentEngine(store, chain, recipient, faceValue)
+	if err != nil {
+		return nil, err
+	}
+	e.winProb = new(big.Int).Set(winProb)
+	return e, nil
+}
+
+func newPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcommon.Address, faceValue *big.Int) (*PaymentEngine, error) {
+	if store == nil || chain == nil || recipient == (ethcommon.Address{}) || faceValue == nil || faceValue.Sign() <= 0 || faceValue.BitLen() > 256 {
+		return nil, errors.New("invalid payment engine configuration")
+	}
+	e := &PaymentEngine{store: store, chain: chain, recipient: recipient, faceValue: new(big.Int).Set(faceValue), sessions: make(map[string]*paymentSession), ticketNonces: make(map[string]*recipientNonces), lastSeenBlock: new(big.Int)}
 	// Port of Yondon Fu's go-livepeer/pm.NewRecipient: a fresh 256-bit HMAC
 	// key per recipient lifetime. AuthToken has its own independent key.
 	rand.Read(e.secret[:])
@@ -97,7 +111,7 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 	if appID == "" || manifest == "" || payer == (ethcommon.Address{}) || price <= 0 || (unit != "seconds" && unit != "fixed") {
 		return Challenge{}, errors.New("invalid payment challenge scope")
 	}
-	snapshot, err := e.chain.Snapshot(ctx)
+	snapshot, faceValue, winProb, err := e.quoteTicket(ctx, payer, price, unit)
 	if err != nil {
 		return Challenge{}, err
 	}
@@ -119,10 +133,10 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 	priceInfo := wire.PriceInfo{PricePerUnit: price, UnitsPerPrice: 1}
 	expiration := &pm.TicketExpirationParams{CreationRound: snapshot.Round.Int64(), CreationRoundBlockHash: snapshot.RoundHash}
 	expiresAtBlock := new(big.Int).Add(snapshot.Block, big.NewInt(40))
-	recipientRand := e.recipientRand(new(big.Int).SetBytes(seed), payer, e.faceValue, e.winProb, expiresAtBlock, big.NewRat(price, 1), expiration)
+	recipientRand := e.recipientRand(new(big.Int).SetBytes(seed), payer, faceValue, winProb, expiresAtBlock, big.NewRat(price, 1), expiration)
 	randHash := crypto.Keccak256Hash(ethcommon.LeftPadBytes(recipientRand.Bytes(), 32))
 	info := wire.OrchestratorInfo{Transcoder: service, Address: e.recipient.Bytes(), Price: priceInfo,
-		TicketParams: wire.TicketParams{Recipient: e.recipient.Bytes(), FaceValue: e.faceValue.Bytes(), WinProb: e.winProb.Bytes(), RecipientRandHash: randHash.Bytes(), Seed: seed, ExpirationBlock: expiresAtBlock.Bytes(), Expiration: wire.ExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: expiration.CreationRoundBlockHash.Bytes()}},
+		TicketParams: wire.TicketParams{Recipient: e.recipient.Bytes(), FaceValue: faceValue.Bytes(), WinProb: winProb.Bytes(), RecipientRandHash: randHash.Bytes(), Seed: seed, ExpirationBlock: expiresAtBlock.Bytes(), Expiration: wire.ExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: expiration.CreationRoundBlockHash.Bytes()}},
 		Auth:         e.authToken(manifest, time.Now().Add(time.Hour).Unix())}
 	encoded := wire.EncodeOrchestratorInfo(info)
 	challenge := paymentChallenge(appID, manifest, service, encoded)
@@ -248,7 +262,7 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	appMatches, payerMatches, price := session.appID == appID, session.payer == payer, session.price
 	e.mu.Unlock()
 	params, recipientRand, err := e.authenticatePayment(payment, segment.Auth)
-	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || len(payment.PayerParams) == 0 || len(payment.PayerParams) > 100 {
+	if err != nil || !appMatches || !payerMatches || payment.ExpectedPrice != price || len(payment.PayerParams) == 0 || len(payment.PayerParams) > pm.MaxTicketBatchSize {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	flatten := append([]byte(manifest), make([]byte, 32)...)
@@ -275,7 +289,11 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	if err := pm.ValidatePayerFunds(funds); err != nil {
 		return ethcommon.Address{}, nil, paymentObservation{err, "rejected"}
 	}
-	if funds.Reserve.Cmp(params.FaceValue) < 0 || funds.Deposit.Cmp(params.FaceValue) < 0 {
+	deposit := funds.Deposit
+	if e.sizing != nil {
+		deposit = new(big.Int).Quo(deposit, big.NewInt(e.sizing.DepositMultiplier))
+	}
+	if funds.Reserve.Cmp(params.FaceValue) < 0 || deposit.Cmp(params.FaceValue) < 0 {
 		if e.store != nil && e.store.logger != nil {
 			e.store.logger.WarnContext(ctx, "orchestrator payer deposit or claimable reserve below ticket face value", "event", "payment", "operation", "receive", "outcome", "rejected", "payer", payer, "deposit", funds.Deposit, "claimable_reserve", funds.Reserve, "face_value", params.FaceValue)
 		}
@@ -334,7 +352,13 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		}
 	}
 	balance := new(big.Rat).Add(session.balance, batchCredit)
-	if err := e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, new(big.Int).Add(funds.Deposit, funds.Reserve), winners, snapshot); err != nil {
+	var funding *redemption.ReceiptFunding
+	if e.sizing != nil {
+		funding = &redemption.ReceiptFunding{
+			Recipient: e.recipient, Reserve: funds.Reserve, FaceValue: params.FaceValue, BatchSize: len(payment.PayerParams),
+		}
+	}
+	if err := e.store.storeWinningTickets(ctx, payer, params.RecipientRandHash, funds, winners, funding); err != nil {
 		return ethcommon.Address{}, nil, err
 	}
 	if previous == nil {
