@@ -246,7 +246,7 @@ type Registry struct {
 
 const (
 	maxRunners       = 256
-	maxAppsPerRunner = 512
+	maxAppsPerRunner = 1024
 	maxApps          = 1024
 	maxDrainTimeout  = 12 * time.Hour
 )
