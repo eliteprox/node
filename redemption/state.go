@@ -17,6 +17,8 @@ import (
 
 var ErrCapacity = errors.New("winning-ticket queue capacity exhausted")
 var ErrConflict = errors.New("ticket scheduling metadata conflicts with stored ticket")
+var errInvalidWinningTicket = errors.New("invalid winning ticket")
+var errInvalidTicketLifetime = errors.New("invalid ticket lifetime")
 
 type Limits struct{ Pending, PerRecipient int }
 
@@ -232,11 +234,10 @@ func (s *RedeemerDB) capacity(ctx context.Context, tx *sql.Tx, recipient common.
 	return nil
 }
 
-// Admit is the untrusted HTTP boundary. Validation also precedes deduplication:
-// another signature for the same hash can have a different winning outcome.
+// Admit validates the winning proof and checks lifetime before reserving a new slot.
 func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	if err := ValidateTicket(t); err != nil {
-		return err
+		return errors.Join(errInvalidWinningTicket, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -252,6 +253,26 @@ func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if s.snapshot == nil {
+		return eth.ErrObservationUnavailable
+	}
+	snapshot, ok := s.snapshot()
+	if !ok || snapshot.Validate() != nil {
+		return eth.ErrObservationUnavailable
+	}
+	if !snapshot.ValidTicketRound(t.CreationRound) {
+		return errInvalidTicketLifetime
+	}
+	deadline := snapshot.TicketRedemptionDeadline(t.CreationRound)
+	hash, ok := snapshot.TicketRoundHash(t.CreationRound)
+	switch {
+	case deadline == nil:
+		return eth.ErrObservationUnavailable
+	case t.ParamsExpirationBlock.Cmp(deadline) >= 0, ok && (hash == (common.Hash{}) || hash != t.CreationRoundBlockHash):
+		return errInvalidTicketLifetime
+	case !ok:
+		return eth.ErrObservationUnavailable
 	}
 	if err = s.capacity(ctx, tx, t.Recipient, 1); err != nil {
 		return err

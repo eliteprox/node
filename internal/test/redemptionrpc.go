@@ -25,7 +25,12 @@ type RedemptionRPC struct {
 	Registered, WalletActive                bool
 	RegisteredAccount                       common.Address
 	Validity, FinalizedRound                int64
+	RoundLength                             int64
+	RoundHash                               common.Hash
+	BlockTime                               uint64
 	SnapshotError, ReceiptMissingStatus     bool
+	UnavailableRoundHash                    int64
+	WaitForRoundHash                        bool
 	Block, Round                            int64
 	Inactive, ActiveError                   bool
 	ActiveRecipient                         common.Address
@@ -57,12 +62,12 @@ type RedemptionRPC struct {
 func (f *RedemptionRPC) Header() *types.Header {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
-	return &types.Header{Number: big.NewInt(f.Block), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}
+	return &types.Header{Number: big.NewInt(f.Block), Difficulty: new(big.Int), BaseFee: big.NewInt(100), Time: f.BlockTime}
 }
 
 func NewRedemptionRPC(t *testing.T) *RedemptionRPC {
 	t.Helper()
-	f := &RedemptionRPC{Tickets: map[common.Hash]common.Hash{}, Pool: map[uint64]*types.Transaction{}, Receipts: map[common.Hash]*types.Receipt{}, Used: map[common.Hash]bool{}, Finalized: true, Block: 100, Round: 1, Validity: 3, FinalizedRound: 1, ReceiptHeader: &types.Header{Number: big.NewInt(10), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}}
+	f := &RedemptionRPC{Tickets: map[common.Hash]common.Hash{}, Pool: map[uint64]*types.Transaction{}, Receipts: map[common.Hash]*types.Receipt{}, Used: map[common.Hash]bool{}, Finalized: true, Block: 100, Round: 1, Validity: 3, FinalizedRound: 1, RoundLength: 100000, ReceiptHeader: &types.Header{Number: big.NewInt(10), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.Serve))
 	t.Cleanup(f.Server.Close)
 	return f
@@ -89,16 +94,34 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 		selector := func(signature string) bool {
 			return strings.HasPrefix(call.Input, fmt.Sprintf("0x%x", crypto.Keccak256([]byte(signature))[:4]))
 		}
+		finalized := !f.Finalized && len(request.Params) > 1 && strings.Contains(string(request.Params[1]), (&types.Header{Number: big.NewInt(9), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}).Hash().Hex())
 		result = fmt.Sprintf("0x%064x", 1)
 		if selector("lastInitializedRound()") || selector("currentRound()") {
 			round := f.Round
-			if !f.Finalized && strings.Contains(string(request.Params[1]), (&types.Header{Number: big.NewInt(9), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}).Hash().Hex()) {
+			if finalized {
 				round = f.FinalizedRound
 			}
 			result = fmt.Sprintf("0x%064x", round)
 		}
 		if selector("ticketValidityPeriod()") {
 			result = fmt.Sprintf("0x%064x", f.Validity)
+		}
+		if selector("currentRoundStartBlock()") {
+			result = fmt.Sprintf("0x%064x", 0)
+		}
+		if selector("roundLength()") {
+			result = fmt.Sprintf("0x%064x", f.RoundLength)
+		}
+		if selector("blockHashForRound(uint256)") && f.RoundHash != (common.Hash{}) {
+			result = f.RoundHash.Hex()
+		}
+		if f.UnavailableRoundHash != 0 && selector("blockHashForRound(uint256)") && strings.HasSuffix(call.Input, fmt.Sprintf("%064x", f.UnavailableRoundHash)) {
+			if f.WaitForRoundHash {
+				f.Mu.Unlock()
+				<-r.Context().Done()
+				return
+			}
+			failure = "round hash unavailable"
 		}
 		if selector("isActiveTranscoder(address)") {
 			f.ActiveRecipient = common.HexToAddress(call.Input[len(call.Input)-40:])
@@ -120,7 +143,7 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 			hash := common.HexToHash("0x" + call.Input[10:])
 			Used := f.Used[hash]
 			// Finalized reads use an EIP-1898 canonical hash, not the moving latest tag.
-			if !f.Finalized && strings.Contains(string(request.Params[1]), (&types.Header{Number: big.NewInt(9), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}).Hash().Hex()) {
+			if finalized {
 				Used = false
 			}
 			result = fmt.Sprintf("0x%064x", 0)
@@ -138,7 +161,7 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 		if Block == "latest" && f.SnapshotError {
 			failure = "snapshot unavailable"
 		}
-		header := &types.Header{Number: big.NewInt(f.Block), Difficulty: new(big.Int), BaseFee: big.NewInt(100)}
+		header := &types.Header{Number: big.NewInt(f.Block), Difficulty: new(big.Int), BaseFee: big.NewInt(100), Time: f.BlockTime}
 		if Block == "0xa" {
 			header = f.ReceiptHeader
 		}

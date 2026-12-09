@@ -148,7 +148,7 @@ func (o *PaymentObserver) Snapshot(ctx context.Context) (ChainSnapshot, error) {
 }
 
 func (s ChainSnapshot) clone() ChainSnapshot {
-	for _, value := range []**big.Int{&s.Block, &s.Number, &s.Round, &s.CurrentRound, &s.TicketValidityPeriod} {
+	for _, value := range []**big.Int{&s.Block, &s.Number, &s.Round, &s.CurrentRound, &s.TicketValidityPeriod, &s.CurrentRoundStartBlock, &s.RoundLength} {
 		*value = new(big.Int).Set(*value)
 	}
 	return s
@@ -159,6 +159,14 @@ func (s ChainSnapshot) ObservedAt() time.Time {
 		return time.Now()
 	}
 	return s.observedAt
+}
+
+// DirectExecutionBlock reports the execution height for a snapshot read without an observer.
+func (s ChainSnapshot) DirectExecutionBlock() *big.Int {
+	if s.observer != nil {
+		return nil
+	}
+	return s.Number
 }
 
 // Validate also rejects snapshots retained across an invalidation or shutdown.
@@ -319,7 +327,7 @@ func (o *PaymentObserver) refreshPinned(ctx context.Context, prior, head *miniHe
 			}
 		}()
 	}
-	s, err := o.chain.snapshotAt(ctx, head)
+	s, err := o.chain.snapshotAt(ctx, head, true)
 	if err != nil {
 		return err
 	}
@@ -406,7 +414,7 @@ func (o *PaymentObserver) publish(ctx context.Context, prior, head *miniHeader, 
 	if o.viewRejection(s, l1Progress) != "" {
 		return ErrObservationUnavailable
 	}
-	if revokePrior {
+	if revokePrior || (prior != nil && !o.current.sameTicketSchedule(s)) {
 		o.generation++
 		s.generation = o.generation
 	}
@@ -430,4 +438,13 @@ func (o *PaymentObserver) publish(ctx context.Context, prior, head *miniHeader, 
 	o.progress, o.l1Progress, o.l1HighWater = progress, l1Progress, highWater
 	o.requireL1 = o.requireL1 || head.L1BlockNumber != nil
 	return nil
+}
+
+func (s ChainSnapshot) sameTicketSchedule(next ChainSnapshot) bool {
+	if s.TicketValidityPeriod.Cmp(next.TicketValidityPeriod) != 0 || s.RoundLength.Cmp(next.RoundLength) != 0 {
+		return false
+	}
+	blocks := new(big.Int).Sub(next.CurrentRound, s.CurrentRound)
+	blocks.Mul(blocks, s.RoundLength).Add(blocks, s.CurrentRoundStartBlock)
+	return blocks.Cmp(next.CurrentRoundStartBlock) == 0
 }

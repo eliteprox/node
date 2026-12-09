@@ -46,10 +46,16 @@ var errQuoteUnpayable = errors.New("quote cannot be paid within ticket EV and fu
 func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, price int64, unit string) (pm.ChainSnapshot, *big.Int, *big.Int, error) {
 	if e.sizing == nil {
 		snapshot, err := e.chain.Snapshot(ctx)
+		if err == nil {
+			err = e.observeSnapshot(snapshot)
+		}
 		return snapshot, e.faceValue, e.winProb, err
 	}
 	funds, err := e.chain.PayerFunds(ctx, payer, e.recipient)
 	if err != nil {
+		return pm.ChainSnapshot{}, nil, nil, err
+	}
+	if err := e.observeSnapshot(funds.Snapshot); err != nil {
 		return pm.ChainSnapshot{}, nil, nil, err
 	}
 	if err := pm.ValidatePayerFunds(funds); err != nil {

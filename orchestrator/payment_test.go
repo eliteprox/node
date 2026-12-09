@@ -35,7 +35,7 @@ import (
 type paymentTestChain struct{}
 
 func (paymentTestChain) Snapshot(context.Context) (pm.ChainSnapshot, error) {
-	return pm.ChainSnapshot{Block: big.NewInt(50), Round: big.NewInt(5), CurrentRound: big.NewInt(5), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
+	return pm.ChainSnapshot{Block: big.NewInt(50), Round: big.NewInt(5), CurrentRound: big.NewInt(5), CurrentRoundStartBlock: new(big.Int), RoundLength: big.NewInt(1000), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
 }
 func (c paymentTestChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address) (pm.PayerFunds, error) {
 	snapshot, err := c.Snapshot(ctx)
@@ -264,7 +264,7 @@ func pinnedPythonSDK(t *testing.T) (python, export, root string) {
 type advancingPaymentChain struct{ block atomic.Int64 }
 
 func (c *advancingPaymentChain) Snapshot(context.Context) (pm.ChainSnapshot, error) {
-	return pm.ChainSnapshot{Block: big.NewInt(c.block.Load()), Round: big.NewInt(5), CurrentRound: big.NewInt(5), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
+	return pm.ChainSnapshot{Block: big.NewInt(c.block.Load()), Round: big.NewInt(5), CurrentRound: big.NewInt(5), CurrentRoundStartBlock: new(big.Int), RoundLength: big.NewInt(1000), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
 }
 func (c *advancingPaymentChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address) (pm.PayerFunds, error) {
 	snapshot, err := c.Snapshot(ctx)
@@ -272,6 +272,31 @@ func (c *advancingPaymentChain) PayerFunds(ctx context.Context, _, _ ethcommon.A
 }
 func (c *advancingPaymentChain) IsActiveAt(context.Context, ethcommon.Address, pm.ChainSnapshot) (bool, error) {
 	return true, nil
+}
+
+func TestRefreshPaymentReportsUnavailableRedemptionWindow(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	_, server := reviewServer(t, "http://127.0.0.1:1")
+	t.Cleanup(server.Close)
+	server.SetPayment(e)
+	info := issueRecipientParams(t, e, key)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	body, err := json.Marshal(map[string]string{"sender": payer.Hex(), "manifest_id": info.Auth.SessionID})
+	require.NoError(t, err)
+	refreshUnavailable := func() {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/refresh-payment", bytes.NewReader(body)))
+		require.Equal(t, http.StatusBadGateway, w.Code)
+		require.Contains(t, w.Body.String(), "payment challenge unavailable")
+	}
+	chain.snapshotErr = eth.ErrObservationUnavailable
+	refreshUnavailable()
+	chain.snapshotErr = nil
+	chain.block, chain.roundLength, chain.validity = 90, 130, 1
+	refreshUnavailable()
+	chain.block--
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment, "the refused refresh still observed expiry")
+	requireNoRecipientCredit(t, e, payer)
 }
 
 func TestPinnedPythonSustainedPaymentRefresh(t *testing.T) {

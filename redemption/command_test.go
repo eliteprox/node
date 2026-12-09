@@ -28,7 +28,7 @@ func TestRetryCommandEnforcesDeploymentAndWallet(t *testing.T) {
 				require.NoError(t, s.Bind(t.Context(), Binding{ChainID: "1", Controller: common.HexToAddress("0x1000"), Role: tc.role, Destination: "chain"}, DefaultLimits, chain))
 			}
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			key := recoveryKey(t)
 			prepared, err := chain.PrepareRedemption(t.Context(), key, big.NewInt(1), redeemTicket(ticket))
 			require.NoError(t, err)

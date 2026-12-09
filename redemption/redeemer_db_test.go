@@ -29,7 +29,7 @@ func TestNonTransactionSettlementStatus(t *testing.T) {
 			f := newRecoveryRPC(t)
 			s, _ := boundStore(t, "orchestrator", "http://redeemer.example", DefaultLimits)
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			if mode == "acknowledged" {
 				require.NoError(t, s.delivery(t.Context(), ticket, "acknowledged", 0))
 			}
@@ -59,7 +59,7 @@ func TestReceiptSweepRevisitsHistoryDuringAppends(t *testing.T) {
 			chain, key := f.Chain(t), recoveryKey(t)
 			s, _ := boundStore(t, "orchestrator", "chain", DefaultLimits)
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			initial, err := chain.PrepareRedemption(t.Context(), key, big.NewInt(1), redeemTicket(ticket))
 			require.NoError(t, err)
 			var previous *types.Transaction

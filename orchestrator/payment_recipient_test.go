@@ -11,7 +11,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strconv"
 	"syscall"
@@ -30,57 +29,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The inputs and auth tokens come from the pinned go-livepeer vectors. The
-// lottery values and commitments use Node's length-prefixed encoding.
-func TestRecipientCommitmentVectors(t *testing.T) {
-	data, err := os.ReadFile("testdata/recipient-hmac.json")
-	require.NoError(t, err)
-	var fixture struct {
-		Revision string `json:"source_revision"`
-		Secret   string
-		Vectors  []struct {
-			Seed, PayerAddress, FaceValue, WinProb, ExpirationBlock, Price, RoundHash, Session string
-			Round, AuthExpiration                                                              int64
-			Random, Commitment, Token                                                          string
-		}
-	}
-	require.NoError(t, json.Unmarshal(data, &fixture))
-	require.Equal(t, "bd645a09266833fb859053445d9ac85846330756", fixture.Revision)
-	secret, err := hex.DecodeString(fixture.Secret)
-	require.NoError(t, err)
+func TestRecipientCommitmentKnownAnswer(t *testing.T) {
 	e := &PaymentEngine{}
-	copy(e.secret[:], secret)
-	copy(e.authSecret[:], secret)
-	num := func(s string) *big.Int {
-		n, ok := new(big.Int).SetString(s, 10)
-		require.True(t, ok)
-		return n
+	for i := range e.secret {
+		e.secret[i] = byte(i)
 	}
-	for _, v := range fixture.Vectors {
-		t.Run(v.Session, func(t *testing.T) {
-			price, ok := new(big.Rat).SetString(v.Price)
-			require.True(t, ok)
-			random := e.recipientRand(num(v.Seed), ethcommon.HexToAddress(v.PayerAddress), num(v.FaceValue), num(v.WinProb), num(v.ExpirationBlock), price, &pm.TicketExpirationParams{CreationRound: v.Round, CreationRoundBlockHash: ethcommon.HexToHash(v.RoundHash)})
-			raw := ethcommon.LeftPadBytes(random.Bytes(), 32)
-			require.Equal(t, v.Random, hex.EncodeToString(raw))
-			require.Equal(t, v.Commitment, crypto.Keccak256Hash(raw).Hex())
-			require.Equal(t, v.Token, hex.EncodeToString(e.authToken(v.Session, v.AuthExpiration).Token))
-		})
+	params := pm.TicketParams{
+		Recipient: ethcommon.HexToAddress("0x1234"), Seed: big.NewInt(258), FaceValue: big.NewInt(10),
+		WinProb: new(big.Int).Rsh(maxWinProb, 1), ExpirationBlock: big.NewInt(90),
+		ExpirationParams: &pm.TicketExpirationParams{CreationRound: 5, CreationRoundBlockHash: ethcommon.HexToHash("0x1234")},
 	}
+	payer := ethcommon.HexToAddress("0x1234567890123456789012345678901234567890")
+	price := wire.PriceInfo{PricePerUnit: 6, UnitsPerPrice: 14}
+	random := e.recipientRand("manifest", payer, params, price)
+	raw := ethcommon.LeftPadBytes(random.Bytes(), 32)
+	// Calculated independently with Python hmac and PyCryptodome Keccak.
+	require.Equal(t, "09b5c0d38cf39b4791de8666bf52809d168b5ac2b3f7615612f03c24df440250", hex.EncodeToString(raw))
+	require.Equal(t, "0xe9409c0e4b55e6d06b3fe306175da0091cf1e784794a3b551847c119a9befeea", crypto.Keccak256Hash(raw).Hex())
+	require.NotEqual(t, random, e.recipientRand("another-manifest", payer, params, price))
 }
 
 type recipientTestChain struct {
-	block                  int64
+	block, roundStart      int64
+	round, roundLength     int64
+	validity               int64
 	active                 bool
 	snapshotErr, activeErr error
 	funds                  func(context.Context, pm.PayerFunds) (pm.PayerFunds, error)
+	priorRoundHash         func(int64) (ethcommon.Hash, error)
+	onActiveCheck          func()
 }
 
 func (c *recipientTestChain) Snapshot(context.Context) (pm.ChainSnapshot, error) {
-	return pm.ChainSnapshot{Block: big.NewInt(c.block), Round: big.NewInt(5), CurrentRound: big.NewInt(5), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, c.snapshotErr
+	round := big.NewInt(c.round)
+	return pm.ChainSnapshot{Block: big.NewInt(c.block), Round: round, CurrentRound: big.NewInt(c.round), CurrentRoundStartBlock: big.NewInt(c.roundStart), RoundLength: big.NewInt(c.roundLength), TicketValidityPeriod: big.NewInt(c.validity), RoundHash: ethcommon.BigToHash(round)}, c.snapshotErr
 }
 func (c *recipientTestChain) IsActiveAt(context.Context, ethcommon.Address, pm.ChainSnapshot) (bool, error) {
+	if c.onActiveCheck != nil {
+		c.onActiveCheck()
+	}
 	return c.active, c.activeErr
+}
+func (c *recipientTestChain) RoundHashAt(_ context.Context, round int64, _ pm.ChainSnapshot) (ethcommon.Hash, error) {
+	if c.priorRoundHash != nil {
+		return c.priorRoundHash(round)
+	}
+	return ethcommon.BigToHash(big.NewInt(round)), nil
 }
 func (c *recipientTestChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address) (pm.PayerFunds, error) {
 	snapshot, err := c.Snapshot(ctx)
@@ -97,7 +91,7 @@ func newRecipientTestEngine(t *testing.T) (*PaymentEngine, *recipientTestChain, 
 	store, err := OpenRedeemerDB(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	chain := &recipientTestChain{active: true, block: 50}
+	chain := &recipientTestChain{active: true, block: 50, round: 5, roundLength: 1000, validity: 3}
 	e, err := NewPaymentEngine(store, chain, ethcommon.HexToAddress("0x1234"), big.NewInt(10), new(big.Int).Sub(maxWinProb, big.NewInt(1)))
 	require.NoError(t, err)
 	key, err := crypto.GenerateKey()
@@ -231,25 +225,261 @@ func TestRecipientHMACRejectsTamperedParameters(t *testing.T) {
 	}
 }
 
-func TestRecipientBatchReplayAndExpiry(t *testing.T) {
-	e, chain, key, _ := newRecipientTestEngine(t)
-	e.metrics = observability.New("orchestrator")
+func TestRecipientRejectsUnissuedTermsWithoutCredit(t *testing.T) {
+	for _, field := range []string{"face value and win probability", "expiry block", "manifest"} {
+		t.Run(field, func(t *testing.T) {
+			e, _, key, _ := newRecipientTestEngine(t)
+			info := issueRecipientParams(t, e, key)
+			payer := crypto.PubkeyToAddress(key.PublicKey)
+			payment, segment := recipientPayment(t, key, info, 1)
+			switch field {
+			case "face value and win probability":
+				payment.TicketParams.FaceValue = big.NewInt(11).Bytes()
+				payment.TicketParams.WinProb = big.NewInt(100).Bytes()
+			case "expiry block":
+				payment.TicketParams.ExpirationBlock = big.NewInt(89).Bytes()
+			case "manifest":
+				_, err := e.MakeChallenge(t.Context(), "runner", "another-session", payer, 9, "fixed", "https://orch.example")
+				require.NoError(t, err)
+				other, err := e.ChallengeInfo("another-session")
+				require.NoError(t, err)
+				payment.TicketParams = other.TicketParams
+				_, _, err = e.authenticatePayment(payment, segment.Auth)
+				require.ErrorIs(t, err, ErrInvalidPayment)
+			}
+			_, credit, err := e.Receive(t.Context(), "runner", info.Auth.SessionID,
+				base64.StdEncoding.EncodeToString(wire.EncodePayment(payment)), base64.StdEncoding.EncodeToString(wire.EncodeSegData(segment)))
+			require.ErrorIs(t, err, ErrInvalidPayment)
+			require.Nil(t, credit)
+			requireNoRecipientCredit(t, e, payer)
+			require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+		})
+	}
+}
+
+func TestRecipientRequiresConfiguredFaceValueAndWinProb(t *testing.T) {
+	e, _, key, _ := newRecipientTestEngine(t)
 	info := issueRecipientParams(t, e, key)
-	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1, 1), ErrInvalidPayment)
+	payment, segment := recipientPayment(t, key, info, 1)
+	_, _, err := e.authenticatePayment(payment, segment.Auth)
+	require.NoError(t, err)
+	faceValue, winProb := e.faceValue, e.winProb
+	for _, tt := range []struct {
+		name               string
+		faceValue, winProb *big.Int
+	}{
+		{"face value", big.NewInt(11), winProb},
+		{"win probability", faceValue, big.NewInt(100)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e.faceValue, e.winProb = tt.faceValue, tt.winProb
+			_, _, err := e.authenticatePayment(payment, segment.Auth)
+			require.ErrorIs(t, err, ErrInvalidPayment)
+		})
+	}
+}
+
+func TestRecipientAuthenticatesNumericWireValues(t *testing.T) {
+	e, _, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, e, key)
+	payment, segment := recipientPayment(t, key, info, 1)
+	p := &payment.TicketParams
+	p.FaceValue = append([]byte{0}, p.FaceValue...)
+	p.ExpirationBlock = append([]byte{0}, p.ExpirationBlock...)
+	_, _, err := e.authenticatePayment(payment, segment.Auth)
+	require.NoError(t, err)
+	p.FaceValue = ethcommon.LeftPadBytes(p.FaceValue, 33)
+	_, _, err = e.authenticatePayment(payment, segment.Auth)
+	require.ErrorIs(t, err, ErrInvalidPayment)
+}
+
+func TestRecipientRequiresFullChallengeLifetime(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	chain.block, chain.roundLength, chain.validity = 49, 90, 1
+	info := issueRecipientParams(t, e, key)
+	require.Equal(t, big.NewInt(89).Bytes(), info.TicketParams.ExpirationBlock)
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+	chain.block++
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	_, err := e.MakeChallenge(t.Context(), "runner", "new-session", payer, 9, "fixed", "https://orch.example")
+	require.ErrorIs(t, err, errPaymentChallengeUnavailable)
+	_, err = e.ChallengeInfo("new-session")
+	require.ErrorIs(t, err, ErrMissingChallenge)
+	chain.block--
+	_, err = e.RefreshChallenge(t.Context(), "session", payer, "https://orch.example")
+	require.ErrorIs(t, err, errPaymentChallengeUnavailable, "an older snapshot would shorten the lifetime")
+	cached, err := e.ChallengeInfo("session")
+	require.NoError(t, err)
+	require.Equal(t, info, cached)
+}
+
+func TestRecipientRechecksRedemptionEligibility(t *testing.T) {
+	for name, update := range map[string]func(*pm.ChainSnapshot){
+		"earlier deadline": func(snapshot *pm.ChainSnapshot) {
+			snapshot.RoundLength, snapshot.TicketValidityPeriod = big.NewInt(90), big.NewInt(1)
+		},
+		"same round with a new hash": func(snapshot *pm.ChainSnapshot) {
+			snapshot.RoundHash = ethcommon.HexToHash("0x5678")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, chain, key, _ := newRecipientTestEngine(t)
+			info := issueRecipientParams(t, e, key)
+			chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+				update(&funds.Snapshot)
+				return funds, nil
+			}
+			require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment)
+			requireNoRecipientCredit(t, e, crypto.PubkeyToAddress(key.PublicKey))
+			chain.funds = nil
+			require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+		})
+	}
+}
+
+func TestRecipientRechecksObservationsAfterPayerFunds(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		l1Block, executionBlock  int64
+		latestError, oldestError error
+	}{
+		{"expired", 90, 0, pm.ErrPayerUnavailable, ErrInvalidPayment},
+		{"new direct head", 50, 101, ErrInvalidPayment, eth.ErrObservationUnavailable},
+		{"conflicting direct head", 50, 100, eth.ErrObservationUnavailable, eth.ErrObservationUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, chain, key, _ := newRecipientTestEngine(t)
+			info := issueRecipientParams(t, e, key)
+			if tt.executionBlock != 0 {
+				chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+					funds.Snapshot.Number, funds.Snapshot.BlockHash = big.NewInt(100), ethcommon.HexToHash("0x100")
+					return funds, nil
+				}
+			}
+			chain.onActiveCheck = func() {
+				chain.onActiveCheck = nil
+				chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+					funds.Snapshot.Block = big.NewInt(tt.l1Block)
+					if tt.executionBlock == 0 {
+						funds.Deposit = big.NewInt(1)
+					} else {
+						funds.Snapshot.Number, funds.Snapshot.BlockHash = big.NewInt(tt.executionBlock), ethcommon.HexToHash("0x101")
+						funds.Snapshot.RoundLength, funds.Snapshot.TicketValidityPeriod = big.NewInt(90), big.NewInt(1)
+					}
+					return funds, nil
+				}
+				require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), tt.latestError)
+			}
+			require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), tt.oldestError)
+			requireNoRecipientCredit(t, e, crypto.PubkeyToAddress(key.PublicKey))
+		})
+	}
+}
+
+func TestReceiptRequiresCanonicalPriorRoundHash(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, e, key)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	chain.block, chain.round = 51, 6
+	chain.priorRoundHash = func(round int64) (ethcommon.Hash, error) {
+		require.EqualValues(t, 5, round)
+		return ethcommon.HexToHash("0x8"), nil
+	}
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment)
+	requireNoRecipientCredit(t, e, payer)
+	chain.priorRoundHash = func(int64) (ethcommon.Hash, error) {
+		return ethcommon.Hash{}, eth.ErrObservationUnavailable
+	}
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), eth.ErrObservationUnavailable)
+	requireNoRecipientCredit(t, e, payer)
+	chain.priorRoundHash = nil
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+}
+
+func TestFailedAdaptiveRefreshObservesExpiry(t *testing.T) {
+	legacy, chain, key, _ := newRecipientTestEngine(t)
+	sizing := TicketSizing{PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3}
+	e, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, legacy.faceValue, sizing)
+	require.NoError(t, err)
+	info := issueRecipientParams(t, e, key)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	chain.onActiveCheck = func() {
+		chain.onActiveCheck = nil
+		chain.block = new(big.Int).SetBytes(info.TicketParams.ExpirationBlock).Int64()
+		chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+			funds.Deposit.SetInt64(0)
+			return funds, nil
+		}
+		_, err := e.RefreshChallenge(t.Context(), info.Auth.SessionID, payer, "https://orch.example")
+		require.ErrorIs(t, err, pm.ErrPayerUnavailable)
+	}
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment)
+	requireNoRecipientCredit(t, e, payer)
+}
+
+func TestRejectedDirectObservationsKeepReplayGuards(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, e, key)
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+	head, err := chain.Snapshot(t.Context())
+	require.NoError(t, err)
+	head.Number, head.BlockHash = big.NewInt(100), ethcommon.HexToHash("0x100")
+	require.NoError(t, e.observeSnapshot(head))
+
+	rejected := head
+	rejected.Block = big.NewInt(90)
+	rejected.Number, rejected.BlockHash = big.NewInt(101), ethcommon.Hash{}
+	require.ErrorIs(t, e.observeSnapshot(rejected), eth.ErrObservationUnavailable)
+	require.NoError(t, e.observeSnapshot(head), "an unpinned observation cannot supersede the accepted head")
+	rejected.Number, rejected.BlockHash = big.NewInt(99), ethcommon.HexToHash("0x99")
+	require.ErrorIs(t, e.observeSnapshot(rejected), eth.ErrObservationUnavailable)
+	rejected.Number = head.Number
+	require.ErrorIs(t, e.observeSnapshot(rejected), eth.ErrObservationUnavailable)
+	require.ErrorIs(t, e.observeSnapshot(head), eth.ErrObservationUnavailable, "the competing hashes disqualify both heads")
+	require.Equal(t, big.NewInt(50), e.lastSeenBlock)
+	require.Equal(t, head.Number, e.lastDirectBlock)
+	require.Equal(t, 1, e.nonceCount)
+}
+
+func requireNoRecipientCredit(t *testing.T, e *PaymentEngine, payer ethcommon.Address) {
+	t.Helper()
 	balance, err := e.Balance("session")
 	require.NoError(t, err)
 	require.Zero(t, balance.Sign())
-	count, err := e.store.WinningTicketCount(crypto.PubkeyToAddress(key.PublicKey))
+	count, err := e.store.WinningTicketCount(payer)
 	require.NoError(t, err)
 	require.Zero(t, count)
+	require.Zero(t, e.nonceCount)
+}
+
+func TestPaymentExpiryWindow(t *testing.T) {
+	observed, deadline := big.NewInt(50), big.NewInt(100)
+	require.False(t, paymentExpiryInWindow(big.NewInt(50), observed, deadline))
+	require.True(t, paymentExpiryInWindow(big.NewInt(51), observed, deadline))
+	require.True(t, paymentExpiryInWindow(big.NewInt(90), observed, deadline))
+	require.False(t, paymentExpiryInWindow(big.NewInt(91), observed, deadline))
+	require.False(t, paymentExpiryInWindow(big.NewInt(90), observed, big.NewInt(90)))
+}
+
+func TestRecipientBatchReplayAndExpiry(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	e.metrics = observability.New("orchestrator")
+	chain.roundLength = 80
+	info := issueRecipientParams(t, e, key)
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1, 1), ErrInvalidPayment)
+	requireNoRecipientCredit(t, e, crypto.PubkeyToAddress(key.PublicKey))
 	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1), "a failed batch must not consume nonces")
-	balance, err = e.Balance("session")
+	balance, err := e.Balance("session")
 	require.NoError(t, err)
 	balance.SetInt64(-1)
 	before, err := e.Balance("session")
 	require.NoError(t, err)
 	require.Positive(t, before.Sign(), "callers must not mutate accounting state")
 	challenges := test.MetricSum(t, e.metrics.Registry, "payment_operations_total", map[string]string{"operation": "challenge"})
+	olderPayment, olderSegment := recipientPayment(t, key, info, 2)
+	paymentHeader := base64.StdEncoding.EncodeToString(wire.EncodePayment(olderPayment))
+	segmentHeader := base64.StdEncoding.EncodeToString(wire.EncodeSegData(olderSegment))
+	chain.block, chain.roundStart, chain.round = 80, 80, 6
 	_, err = e.RefreshChallenge(t.Context(), "session", crypto.PubkeyToAddress(key.PublicKey), "https://orch.example")
 	require.NoError(t, err)
 	require.Equal(t, challenges, test.MetricSum(t, e.metrics.Registry, "payment_operations_total", map[string]string{"operation": "challenge"}))
@@ -262,13 +492,17 @@ func TestRecipientBatchReplayAndExpiry(t *testing.T) {
 	after, err := e.Balance("session")
 	require.NoError(t, err)
 	require.Equal(t, before.RatString(), after.RatString(), "replay cannot add credit")
-	require.NoError(t, receiveRecipientPayment(t, e, key, info, 2), "unexpired prior parameters still authenticate after refresh")
+	_, _, err = e.Receive(t.Context(), "runner", "session", paymentHeader, segmentHeader)
+	require.NoError(t, err, "unexpired payments signed before refresh still authenticate")
+	_, _, err = e.Receive(t.Context(), "runner", "session", paymentHeader, segmentHeader)
+	require.ErrorIs(t, err, ErrInvalidPayment)
 	chain.block = 90
 	require.NoError(t, e.PruneControlState(t.Context()))
 	require.Empty(t, e.ticketNonces)
 	require.Zero(t, e.nonceCount)
 	chain.block = 89
 	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment, "a backward observation cannot revive pruned replay state")
+	chain.block = 90
 	newInfo := issueRecipientParams(t, e, key)
 	require.NoError(t, receiveRecipientPayment(t, e, key, newInfo, 1))
 	require.EqualValues(t, 3, test.MetricSum(t, e.metrics.Registry, "payment_tickets_total", map[string]string{"kind": "accepted"}))
@@ -347,9 +581,17 @@ func TestRecipientConcurrentReplay(t *testing.T) {
 
 func TestInactiveOrchestratorDoesNotIssuePaidChallenge(t *testing.T) {
 	e, chain, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, e, key)
+	chain.block = 90
 	chain.active = false
-	_, err := e.MakeChallenge(t.Context(), "runner", "session", crypto.PubkeyToAddress(key.PublicKey), 9, "fixed", "https://orch.example")
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	_, err := e.MakeChallenge(t.Context(), "runner", "new-session", payer, 9, "fixed", "https://orch.example")
 	require.ErrorContains(t, err, "not active")
+	_, err = e.ChallengeInfo("new-session")
+	require.ErrorIs(t, err, ErrMissingChallenge)
+	chain.block, chain.active = 89, true
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment, "the activity refusal still observed expiry")
+	requireNoRecipientCredit(t, e, payer)
 }
 
 func TestRecipientRejectsParametersOnceRedemptionPrepared(t *testing.T) {
@@ -380,19 +622,14 @@ func TestRecipientStorageFailureDoesNotPublishCreditOrConsumeNonces(t *testing.T
 	require.ErrorContains(t, receiveRecipientPayment(t, e, key, info, 1, 2), "storage failure")
 	require.EqualValues(t, 1, test.MetricSum(t, e.metrics.Registry, "payment_operations_total", map[string]string{"operation": "receive", "outcome": "error"}))
 	require.Zero(t, test.MetricSum(t, e.metrics.Registry, "payment_operations_total", map[string]string{"operation": "receive", "outcome": "success"}))
-	count, err := e.store.WinningTicketCount(crypto.PubkeyToAddress(key.PublicKey))
-	require.NoError(t, err)
-	require.Zero(t, count, "partial inserts must roll back")
-	balance, err := e.Balance("session")
-	require.NoError(t, err)
-	require.Zero(t, balance.Sign())
-	require.Zero(t, e.nonceCount)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	requireNoRecipientCredit(t, e, payer)
 	require.Zero(t, test.MetricSum(t, e.metrics.Registry, "payment_tickets_total", nil))
 	require.Zero(t, test.MetricSum(t, e.metrics.Registry, "payment_credit_eth_total", nil))
 	_, err = e.store.db.Exec(`DROP TRIGGER reject_second_ticket`)
 	require.NoError(t, err)
 	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1, 2), "storage failure must leave both nonces retryable")
-	count, err = e.store.WinningTicketCount(crypto.PubkeyToAddress(key.PublicKey))
+	count, err := e.store.WinningTicketCount(payer)
 	require.NoError(t, err)
 	require.Equal(t, 2, count)
 }
@@ -596,6 +833,12 @@ func TestQuoteAccountsForOtherRecipientLiability(t *testing.T) {
 	require.NoError(t, err)
 	quote := issueRecipientParams(t, engine, key)
 	require.Equal(t, big.NewInt(40).Bytes(), quote.TicketParams.FaceValue)
+	chain.funds = nil
+	_, err = engine.RefreshChallenge(t.Context(), quote.Auth.SessionID, crypto.PubkeyToAddress(key.PublicKey), "https://orch.example")
+	require.NoError(t, err)
+	refreshed, err := engine.ChallengeInfo(quote.Auth.SessionID)
+	require.NoError(t, err)
+	require.NotEqual(t, quote.TicketParams.FaceValue, refreshed.TicketParams.FaceValue)
 	require.NoError(t, receiveRecipientPayment(t, engine, key, quote, 1))
 }
 

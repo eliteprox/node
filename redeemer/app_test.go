@@ -189,7 +189,7 @@ func seedBusyQueue(t *testing.T, p Params) {
 		ticket := &pm.SignedTicket{Ticket: &pm.Ticket{PayerAddress: payer.Address(), Recipient: common.HexToAddress("0x5678"), FaceValue: big.NewInt(1e12), WinProb: new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)), TicketNonce: nonce, RecipientRandHash: crypto.Keccak256Hash(common.LeftPadBytes(random.Bytes(), 32)), CreationRound: 1, CreationRoundBlockHash: common.HexToHash("0x1"), ParamsExpirationBlock: big.NewInt(10)}, RecipientRand: random}
 		ticket.Sig, err = payer.SignMessage(ticket.Hash().Bytes())
 		require.NoError(t, err)
-		require.NoError(t, store.Admit(t.Context(), ticket))
+		require.NoError(t, store.StoreWinningTicket(ticket))
 	}
 }
 
@@ -521,6 +521,16 @@ func TestAuthorizationAndQueuedRedemption(t *testing.T) {
 		})
 		body, err := json.Marshal(redemption.TicketRequest{ChainID: "1", Controller: *p.Controller, Ticket: input})
 		require.NoError(t, err)
+		snapshot, err := chain.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.True(t, freshAdmissionSnapshot(snapshot, snapshot.ObservedAt().Add(snapshotMaxAge-time.Nanosecond)))
+		require.False(t, freshAdmissionSnapshot(snapshot, snapshot.ObservedAt().Add(snapshotMaxAge)))
+		store.Configure(nil, nil, func() (eth.ChainSnapshot, bool) {
+			return snapshot, freshAdmissionSnapshot(snapshot, time.Now())
+		})
+		f.Mu.Lock()
+		contractCalls := f.ContractCalls
+		f.Mu.Unlock()
 		handler := redemption.HandlerWithAuthorization(store, auth.authorize)
 		submit := func() int {
 			w := httptest.NewRecorder()
@@ -538,6 +548,9 @@ func TestAuthorizationAndQueuedRedemption(t *testing.T) {
 		require.Equal(t, 403, submit(), "duplicates are authorized again")
 		unavailable = true
 		require.Equal(t, 502, submit())
+		f.Mu.Lock()
+		require.Equal(t, contractCalls, f.ContractCalls, "submission uses the cached snapshot")
+		f.Mu.Unlock()
 		chainDest, err := redemption.NewChainDestination(t.Context(), store, chain, key, big.NewInt(1), redemption.RedemptionOptions{Timeout: 5 * time.Second, MaxReplacements: 1})
 		require.NoError(t, err)
 		worker, err := redemption.NewWorker(store, chain, chainDest)

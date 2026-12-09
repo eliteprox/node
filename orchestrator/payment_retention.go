@@ -4,6 +4,10 @@ import (
 	"context"
 	"math/big"
 	"time"
+
+	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/livepeer/node/eth"
+	"github.com/livepeer/node/pm"
 )
 
 // Ported from go-livepeer/pm/recipient.go's senderNonces. A restart rotates the
@@ -33,6 +37,38 @@ func (e *PaymentEngine) observeBlock(block *big.Int) {
 	}
 }
 
+func (e *PaymentEngine) observeSnapshot(snapshot pm.ChainSnapshot) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.observeSnapshotLocked(snapshot)
+}
+
+// Caller holds e.mu. Direct reads cannot regress or disagree at the same height.
+func (e *PaymentEngine) observeSnapshotLocked(snapshot pm.ChainSnapshot) error {
+	if err := snapshot.Validate(); err != nil {
+		return err
+	}
+	if snapshot.Block == nil || snapshot.Block.Sign() < 0 || snapshot.Block.BitLen() > 256 {
+		return eth.ErrObservationUnavailable
+	}
+	if block := snapshot.DirectExecutionBlock(); block != nil {
+		if block.Sign() < 0 || snapshot.BlockHash == (ethcommon.Hash{}) ||
+			(e.lastDirectBlock != nil && block.Cmp(e.lastDirectBlock) < 0) {
+			return eth.ErrObservationUnavailable
+		}
+		if e.lastDirectBlock == nil || block.Cmp(e.lastDirectBlock) > 0 {
+			e.lastDirectBlock = new(big.Int).Set(block)
+			e.lastDirectHash = snapshot.BlockHash
+		} else if snapshot.BlockHash != e.lastDirectHash {
+			// Competing hashes at this height are unusable until the chain advances.
+			e.lastDirectHash = ethcommon.Hash{}
+			return eth.ErrObservationUnavailable
+		}
+	}
+	e.observeBlock(snapshot.Block)
+	return nil
+}
+
 // PruneControlState bounds process-local session and nonce state. Winning
 // tickets and uncertain broadcasts remain durable for redemption/recovery.
 func (e *PaymentEngine) PruneControlState(ctx context.Context) error {
@@ -48,11 +84,5 @@ func (e *PaymentEngine) PruneControlState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := snapshot.Validate(); err != nil {
-		return err
-	}
-	if snapshot.Block != nil {
-		e.observeBlock(snapshot.Block)
-	}
-	return nil
+	return e.observeSnapshotLocked(snapshot)
 }

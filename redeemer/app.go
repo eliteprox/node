@@ -31,6 +31,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const (
+	pollInterval   = 5 * time.Second
+	snapshotMaxAge = 3 * pollInterval
+)
+
+func freshAdmissionSnapshot(snapshot eth.ChainSnapshot, now time.Time) bool {
+	return snapshot.Number != nil && now.Sub(snapshot.ObservedAt()) < snapshotMaxAge
+}
+
 type Params struct {
 	ConfigFile string `name:"config" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables discovery"`
 	nodeconfig.Settings
@@ -178,14 +187,18 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	}
 	var status struct {
 		sync.Mutex
-		snapshot  eth.ChainSnapshot
-		completed time.Time
-		ready     bool
+		snapshot   eth.ChainSnapshot
+		snapshotOK bool
+		completed  time.Time
+		ready      bool
+	}
+	snapshotUsable := func() bool {
+		return status.snapshotOK && freshAdmissionSnapshot(status.snapshot, time.Now())
 	}
 	store.Configure(logger, metrics, func() (eth.ChainSnapshot, bool) {
 		status.Lock()
 		defer status.Unlock()
-		return status.snapshot, status.ready && time.Since(status.completed) < time.Minute
+		return status.snapshot, snapshotUsable()
 	})
 	metrics.Snapshot(store.CollectMetrics)
 	dest, err := redemption.NewChainDestination(ctx, store, chain, key, id, redemption.RedemptionOptions{Timeout: p.RedeemerTxTimeout, MaxReplacements: p.RedeemerMaxTxReplacements})
@@ -210,7 +223,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	probe.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	probe.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		status.Lock()
-		ready := status.ready && time.Since(status.completed) < time.Minute
+		ready := status.ready && time.Since(status.completed) < time.Minute && snapshotUsable()
 		status.Unlock()
 		if !ready {
 			http.Error(w, "redemption dependencies unavailable", http.StatusServiceUnavailable)
@@ -234,7 +247,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	workers.Go(func() { errs <- servers[0].Serve(apiListener) })
 	workers.Go(func() { errs <- servers[1].Serve(metricListener) })
 	workers.Go(func() {
-		ticker := time.NewTicker(5 * time.Second)
+		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
 		for {
 			tick, done := context.WithTimeout(eth.WithRPCWork(ctx, "background"), 30*time.Second)
@@ -243,10 +256,29 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 				logger.Error("redemption pass failed", "event", "redemption_pass", "error_kind", observability.ErrorKind(err))
 			}
 			done()
-			// Exhausting a processing batch is healthy progress. Probe the
-			// dependencies with their own budget rather than its expired context.
-			tick, done = context.WithTimeout(eth.WithRPCWork(ctx, "background"), 15*time.Second)
-			snapshot, chainErr := chain.RedemptionSnapshot(tick, "latest")
+			metrics.Gauge("redemption_worker_last_completed_timestamp_seconds", nil).Set(float64(time.Now().Unix()))
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+	workers.Go(func() {
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+		for {
+			tick, done := context.WithTimeout(eth.WithRPCWork(ctx, "background"), snapshotMaxAge)
+			status.Lock()
+			previous := status.snapshot
+			status.Unlock()
+			snapshot, chainErr := chain.RedemptionAdmissionSnapshot(tick, previous)
+			status.Lock()
+			status.snapshotOK = chainErr == nil && (previous.Number == nil || snapshot.Number.Cmp(previous.Number) >= 0)
+			if status.snapshotOK {
+				status.snapshot = snapshot
+			}
+			status.Unlock()
 			walletErr := chain.CheckRedeemerWallet(tick, key.Address())
 			storageErr := store.CheckStorage(tick)
 			available, capacityErr := store.CapacityAvailable(tick, common.Address{})
@@ -262,12 +294,8 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			}
 			status.Lock()
 			status.completed = time.Now()
-			status.ready = chainErr == nil && walletErr == nil && storageErr == nil && funded
-			if chainErr == nil {
-				status.snapshot = snapshot
-			}
+			status.ready = status.snapshotOK && walletErr == nil && storageErr == nil && funded
 			status.Unlock()
-			metrics.Gauge("redemption_worker_last_completed_timestamp_seconds", nil).Set(float64(time.Now().Unix()))
 			done()
 			select {
 			case <-ctx.Done():

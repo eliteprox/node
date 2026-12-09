@@ -14,17 +14,19 @@ import (
 // Ported from go-livepeer/pm/recipient.go at bd645a09266833fb859053445d9ac85846330756.
 // Originally by Yondon Fu, with parameter authentication by Nico Vergauwen:
 // 3159761196f5cafca93cdd6b6b40bead5e4ce80c and 5933bc2cfd57a54799d355aa7c78aa1094074c42.
-// Length-prefix variable-width integers so the HMAC authenticates each value
-// while deriving the private lottery value without persisting the parameters.
-func (e *PaymentEngine) recipientRand(seed *big.Int, payer ethcommon.Address, faceValue *big.Int, winProb *big.Int, expirationBlock *big.Int, price *big.Rat, ticketExpirationParams *pm.TicketExpirationParams) *big.Int {
+// The HMAC encodes fixed-width fields followed by the manifest.
+func (e *PaymentEngine) recipientRand(manifest string, payer ethcommon.Address, params pm.TicketParams, price wire.PriceInfo) *big.Int {
 	h := hmac.New(sha256.New, e.secret[:])
-	msg := payer.Bytes()
-	for _, value := range []*big.Int{seed, faceValue, winProb, expirationBlock, price.Num(), price.Denom()} {
-		field := value.Bytes()
-		msg = binary.AppendUvarint(msg, uint64(len(field)))
-		msg = append(msg, field...)
+	msg := append([]byte("livepeer/node/payment-recipient/v1"), payer[:]...)
+	msg = append(msg, params.Recipient[:]...)
+	var field [32]byte
+	for _, value := range [...]*big.Int{params.Seed, params.FaceValue, params.WinProb, params.ExpirationBlock} {
+		msg = append(msg, value.FillBytes(field[:])...)
 	}
-	msg = append(msg, ticketExpirationParams.AuxData()...)
+	msg = binary.BigEndian.AppendUint64(msg, uint64(price.PricePerUnit))
+	msg = binary.BigEndian.AppendUint64(msg, uint64(price.UnitsPerPrice))
+	msg = append(msg, params.ExpirationParams.AuxData()...)
+	msg = append(msg, manifest...)
 	h.Write(msg)
 	return new(big.Int).SetBytes(h.Sum(nil))
 }

@@ -15,6 +15,7 @@ import (
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/pm"
 	"github.com/livepeer/node/pm/wire"
@@ -22,6 +23,8 @@ import (
 )
 
 var maxWinProb = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+
+const paymentChallengeLifetime = 40 // Protocol L1 blocks.
 
 // PaymentEngine owns process-local payment challenges and session accounting.
 // Winning tickets and redemption state are durable in the orchestrator redeemer.
@@ -42,6 +45,9 @@ type PaymentEngine struct {
 	ticketNonces  map[string]*recipientNonces
 	nonceCount    int
 	lastSeenBlock *big.Int
+
+	lastDirectBlock *big.Int
+	lastDirectHash  ethcommon.Hash
 }
 
 // Session scope, the latest response, and accounting are process-local, just as
@@ -122,18 +128,21 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 	if !active {
 		return Challenge{}, errors.New("orchestrator is not active on chain")
 	}
-	if snapshot.Block == nil || snapshot.Round == nil || snapshot.Block.Sign() < 0 || snapshot.Round.Sign() <= 0 || snapshot.RoundHash == (ethcommon.Hash{}) {
-		return Challenge{}, errors.New("chain snapshot unavailable")
+	if snapshot.Round == nil || !snapshot.Round.IsInt64() || snapshot.Round.Sign() <= 0 || snapshot.RoundHash == (ethcommon.Hash{}) {
+		return Challenge{}, errPaymentChallengeUnavailable
 	}
-	if !snapshot.ValidTicketRound(snapshot.Round.Int64()) {
-		return Challenge{}, errors.New("initialized round is outside ticket validity")
+	creationRound := snapshot.Round.Int64()
+	deadline := snapshot.TicketRedemptionDeadline(creationRound)
+	expiresAtBlock := new(big.Int).Add(snapshot.Block, big.NewInt(paymentChallengeLifetime))
+	if deadline == nil || expiresAtBlock.Cmp(deadline) >= 0 {
+		return Challenge{}, errPaymentChallengeUnavailable
 	}
 	seed := make([]byte, 32)
 	rand.Read(seed)
 	priceInfo := wire.PriceInfo{PricePerUnit: price, UnitsPerPrice: 1}
-	expiration := &pm.TicketExpirationParams{CreationRound: snapshot.Round.Int64(), CreationRoundBlockHash: snapshot.RoundHash}
-	expiresAtBlock := new(big.Int).Add(snapshot.Block, big.NewInt(40))
-	recipientRand := e.recipientRand(new(big.Int).SetBytes(seed), payer, faceValue, winProb, expiresAtBlock, big.NewRat(price, 1), expiration)
+	expiration := &pm.TicketExpirationParams{CreationRound: creationRound, CreationRoundBlockHash: snapshot.RoundHash}
+	params := pm.TicketParams{Recipient: e.recipient, Seed: new(big.Int).SetBytes(seed), FaceValue: faceValue, WinProb: winProb, ExpirationBlock: expiresAtBlock, ExpirationParams: expiration}
+	recipientRand := e.recipientRand(manifest, payer, params, priceInfo)
 	randHash := crypto.Keccak256Hash(ethcommon.LeftPadBytes(recipientRand.Bytes(), 32))
 	info := wire.OrchestratorInfo{Transcoder: service, Address: e.recipient.Bytes(), Price: priceInfo,
 		TicketParams: wire.TicketParams{Recipient: e.recipient.Bytes(), FaceValue: faceValue.Bytes(), WinProb: winProb.Bytes(), RecipientRandHash: randHash.Bytes(), Seed: seed, ExpirationBlock: expiresAtBlock.Bytes(), Expiration: wire.ExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: expiration.CreationRoundBlockHash.Bytes()}},
@@ -142,10 +151,12 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 	challenge := paymentChallenge(appID, manifest, service, encoded)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := snapshot.Validate(); err != nil {
+	if err := e.observeSnapshotLocked(snapshot); err != nil {
 		return Challenge{}, err
 	}
-	e.observeBlock(snapshot.Block)
+	if snapshot.Block.Cmp(e.lastSeenBlock) < 0 {
+		return Challenge{}, errPaymentChallengeUnavailable
+	}
 	current := e.sessions[manifest]
 	if current == nil {
 		if len(e.sessions) >= 100000 {
@@ -218,6 +229,7 @@ var ErrInvalidPayment = errors.New("invalid payment")
 var ErrInsufficientBalance = errors.New("insufficient payment balance")
 var ErrMissingChallenge = errors.New("payment challenge not found")
 var ErrFixedAlreadyCharged = errors.New("fixed-price session already charged")
+var errPaymentChallengeUnavailable = errors.New("payment challenge unavailable")
 var errPaymentSessionCapacity = errors.New("payment session capacity reached")
 var errPaymentTicketCapacity = errors.New("payment ticket capacity reached")
 
@@ -275,6 +287,9 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, paymentObservation{err, "error"}
 	}
 	snapshot := funds.Snapshot
+	if err := e.observeSnapshot(snapshot); err != nil {
+		return ethcommon.Address{}, nil, paymentObservation{err, "error"}
+	}
 	active, err := e.chain.IsActiveAt(ctx, e.recipient, snapshot)
 	if err != nil {
 		return ethcommon.Address{}, nil, paymentObservation{err, "error"}
@@ -283,7 +298,19 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 
-	if snapshot.Block == nil || snapshot.Round == nil || !snapshot.ValidTicketRound(params.ExpirationParams.CreationRound) {
+	expiration := params.ExpirationParams
+	deadline := snapshot.TicketRedemptionDeadline(expiration.CreationRound)
+	roundHash, known := snapshot.TicketRoundHash(expiration.CreationRound)
+	if reader, ok := e.chain.(interface {
+		RoundHashAt(context.Context, int64, pm.ChainSnapshot) (ethcommon.Hash, error)
+	}); deadline != nil && !known && ok {
+		roundHash, err = reader.RoundHashAt(ctx, expiration.CreationRound, snapshot)
+		known = err == nil
+	}
+	if deadline != nil && !known {
+		return ethcommon.Address{}, nil, paymentObservation{errors.Join(eth.ErrObservationUnavailable, err), "error"}
+	}
+	if deadline == nil || roundHash != expiration.CreationRoundBlockHash {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	if err := pm.ValidatePayerFunds(funds); err != nil {
@@ -334,11 +361,10 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	if e.sessions[manifest] != session {
 		return ethcommon.Address{}, nil, ErrMissingChallenge
 	}
-	if err := snapshot.Validate(); err != nil {
+	if err := e.observeSnapshotLocked(snapshot); err != nil {
 		return ethcommon.Address{}, nil, paymentObservation{err, "error"}
 	}
-	e.observeBlock(snapshot.Block)
-	if params.ExpirationBlock.Cmp(e.lastSeenBlock) <= 0 {
+	if !paymentExpiryInWindow(params.ExpirationBlock, e.lastSeenBlock, deadline) {
 		return ethcommon.Address{}, nil, ErrInvalidPayment
 	}
 	if e.nonceCount+len(payment.PayerParams) > 1000000 {
@@ -371,6 +397,11 @@ func (e *PaymentEngine) Receive(ctx context.Context, appID, manifest, paymentHea
 	e.nonceCount += len(batchNonces)
 	session.balance, session.updated = balance, time.Now()
 	return payer, new(big.Rat).Set(balance), nil
+}
+
+func paymentExpiryInWindow(expiry, observedBlock, deadline *big.Int) bool {
+	return expiry.Cmp(observedBlock) > 0 && expiry.Cmp(deadline) < 0 &&
+		new(big.Int).Sub(expiry, observedBlock).Cmp(big.NewInt(paymentChallengeLifetime)) <= 0
 }
 
 func (e *PaymentEngine) Charge(ctx context.Context, manifest string, now time.Time) (result error) {
@@ -479,10 +510,11 @@ func (e *PaymentEngine) authenticatePayment(payment wire.Payment, auth wire.Auth
 		return pm.TicketParams{}, nil, ErrInvalidPayment
 	}
 	params := pm.TicketParams{Recipient: e.recipient, FaceValue: new(big.Int).SetBytes(p.FaceValue), WinProb: new(big.Int).SetBytes(p.WinProb), RecipientRandHash: ethcommon.BytesToHash(p.RecipientRandHash), Seed: new(big.Int).SetBytes(p.Seed), ExpirationBlock: new(big.Int).SetBytes(p.ExpirationBlock), ExpirationParams: &pm.TicketExpirationParams{CreationRound: expiration.CreationRound, CreationRoundBlockHash: ethcommon.BytesToHash(expiration.CreationRoundBlockHash)}}
-	if params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 {
+	if params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 || params.ExpirationBlock.Sign() <= 0 ||
+		(e.sizing == nil && (params.FaceValue.Cmp(e.faceValue) != 0 || params.WinProb.Cmp(e.winProb) != 0)) {
 		return pm.TicketParams{}, nil, ErrInvalidPayment
 	}
-	recipientRand := e.recipientRand(params.Seed, ethcommon.BytesToAddress(payment.PayerAddress), params.FaceValue, params.WinProb, params.ExpirationBlock, big.NewRat(payment.ExpectedPrice.PricePerUnit, payment.ExpectedPrice.UnitsPerPrice), params.ExpirationParams)
+	recipientRand := e.recipientRand(auth.SessionID, ethcommon.BytesToAddress(payment.PayerAddress), params, payment.ExpectedPrice)
 	if crypto.Keccak256Hash(ethcommon.LeftPadBytes(recipientRand.Bytes(), 32)) != params.RecipientRandHash {
 		return pm.TicketParams{}, nil, ErrInvalidPayment
 	}

@@ -490,6 +490,10 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		value := new(big.Rat).Quo(draft.Usage.Fee, accountingRate).FloatString(18)
 		draft.State.FeeUSD = new(strings.TrimSuffix(strings.TrimRight(value, "0"), "."))
 	}
+	if draft.State.FeeWei == "0" || (draft.State.FeeUSD != nil && *draft.State.FeeUSD == "0") {
+		signerError(w, http.StatusBadRequest, "payment fee is below accounting precision")
+		return
+	}
 	if err := s.authorizePayment(r, req, info.Price, &draft.State); err != nil {
 		outcome = paymentOutcome(err)
 		if f, ok := errors.AsType[paymentFailure](err); ok {

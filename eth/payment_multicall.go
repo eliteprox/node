@@ -41,6 +41,13 @@ func (s *ChainSnapshot) roundReads(targets paymentContracts, initialized *big.In
 	}
 }
 
+func (s *ChainSnapshot) roundTimingReads(target common.Address) []snapshotRead {
+	return []snapshotRead{
+		{"roundsManager", "currentRoundStartBlock", target, &s.CurrentRoundStartBlock, nil},
+		{"roundsManager", "roundLength", target, &s.RoundLength, nil},
+	}
+}
+
 func (c *Contracts) readSnapshot(ctx context.Context, ref any, reads ...snapshotRead) error {
 	for _, read := range reads {
 		values, err := c.CallAt(ctx, ref, read.contract, read.target, read.method, read.args...)
@@ -69,6 +76,7 @@ func (o *PaymentObserver) arbitrumSnapshot(ctx context.Context, prior, head *min
 	}
 	reads = append(reads, snapshot.initializedRoundRead(previous.addresses.rounds))
 	reads = append(reads, snapshot.roundReads(previous.addresses, previous.Round)...)
+	reads = append(reads, snapshot.roundTimingReads(previous.addresses.rounds)...)
 	required := len(reads)
 	if o.recipient != (common.Address{}) {
 		reads = append(reads, snapshotRead{
@@ -87,7 +95,7 @@ func (o *PaymentObserver) arbitrumSnapshot(ctx context.Context, prior, head *min
 	}
 	// Dependent calls were prepared from the previous snapshot. Resolve and
 	// read them directly when the Controller or initialized round has changed.
-	if anchor == (common.Hash{}) || snapshot.validateMetadata() != nil ||
+	if anchor == (common.Hash{}) || snapshot.validateMetadata() != nil || !snapshot.validRoundTiming() ||
 		snapshot.addresses != previous.addresses || snapshot.Round.Cmp(previous.Round) != 0 {
 		return ChainSnapshot{}, anchor, nil, ErrObservationUnavailable
 	}

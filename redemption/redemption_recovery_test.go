@@ -900,7 +900,7 @@ func TestRejectedReplacementKeepsPredecessorReconcilable(t *testing.T) {
 	f.RejectNext = true
 	f.Mu.Unlock()
 	recoveryWorker(t, s, c, key, RedemptionOptions{Timeout: time.Hour, MaxReplacements: 1})
-	require.NotEmpty(t, s.recovery.resume(t.Context()))
+	require.NotEmpty(t, s.recovery.resume(t.Context(), nil))
 	require.Equal(t, "retryable", ticketPhase(t, s, ticket.Sig))
 	var phase string
 	require.NoError(t, s.db.QueryRow("SELECT phase FROM redemption_transactions WHERE hash=?", original.Hash().Hex()).Scan(&phase))
