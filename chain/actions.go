@@ -404,6 +404,17 @@ func (p RewardParams) actions() ([]action, error) {
 		if target == from {
 			return contractAction("bondingManager", "reward"), nil
 		}
+		caller, err := s.Call(ctx, "bondingManager", "transcoderToRewardCaller", target)
+		if err != nil {
+			return nil, err
+		}
+		authorized, ok := caller[0].(common.Address)
+		if !ok {
+			return nil, errors.New("invalid reward caller result")
+		}
+		if authorized != from {
+			return nil, fmt.Errorf("%s is not the reward caller for %s; the orchestrator must run 'livepeer chain orchestrator reward-caller set %s --submit'", from.Hex(), target.Hex(), from.Hex())
+		}
 		return contractAction("bondingManager", "rewardForTranscoder", target), nil
 	}), nil
 }

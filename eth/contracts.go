@@ -240,6 +240,17 @@ func (c *Contracts) SetNonceFloor(address ethcommon.Address, floor uint64) {
 	state.next = max(state.next, floor)
 }
 
+// ResetNonceReservation makes the next Prepare for address use the pending nonce
+// the RPC reports. Only a sender that prepares one transaction at a time may call
+// it after a failed submission: a transaction the node accepted is already in its
+// pending count, and one it never received leaves no nonce gap.
+func (c *Contracts) ResetNonceReservation(address ethcommon.Address) {
+	state := c.nonceState(address)
+	state.Lock()
+	defer state.Unlock()
+	state.next = 0
+}
+
 type SignedTransaction struct {
 	Hash  ethcommon.Hash
 	Raw   []byte

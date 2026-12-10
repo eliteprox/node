@@ -268,6 +268,12 @@ func (r *RPC) PendingNonceAt(ctx context.Context, address ethcommon.Address) (ui
 	return nonce, safeRPCError(err)
 }
 
+// NonceAt is the account's latest confirmed nonce; PendingNonceAt also counts the pool.
+func (r *RPC) NonceAt(ctx context.Context, address ethcommon.Address) (uint64, error) {
+	nonce, err := r.ethereum.NonceAt(ctx, address, nil)
+	return nonce, safeRPCError(err)
+}
+
 func (r *RPC) TransactionReceipt(ctx context.Context, hash ethcommon.Hash) (*types.Receipt, error) {
 	// Geth leaves Status unchanged when omitted/null; seed an invalid value.
 	receipt := &types.Receipt{Status: 2}

@@ -34,7 +34,7 @@ type RedemptionRPC struct {
 	Block, Round                            int64
 	Inactive, ActiveError                   bool
 	ActiveRecipient                         common.Address
-	OnSend                                  func(*types.Transaction)
+	OnSend, OnMine                          func(*types.Transaction)
 	Mu                                      sync.Mutex
 	Tickets                                 map[common.Hash]common.Hash // ticket hash -> randomness hash
 	Sent                                    []*types.Transaction
@@ -51,11 +51,16 @@ type RedemptionRPC struct {
 	MineAfter                               int
 	NonceReads                              int
 	ContractCalls                           int
+	CallBlocks                              []string // Block argument of each eth_call.
 	GasEstimates                            int
 	RejectSend                              int
 	NonceBarrier                            chan struct{}
 	ReceiptHeader                           *types.Header
 	Server                                  *httptest.Server
+	// Delegated reward reads; the orchestrator is any address but Wallet.
+	RewardCaller, LookupError common.Address // LookupError is an orchestrator whose reward caller read fails.
+	Bonded, LastRewardRound   int64
+	RoundUninitialized        bool
 }
 
 // Header returns the same latest execution header served by the fixture.
@@ -89,6 +94,7 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 	switch request.Method {
 	case "eth_call":
 		f.ContractCalls++
+		f.CallBlocks = append(f.CallBlocks, string(request.Params[1]))
 		var call struct{ Input string }
 		_ = json.Unmarshal(request.Params[0], &call)
 		selector := func(signature string) bool {
@@ -138,6 +144,27 @@ func (f *RedemptionRPC) Serve(w http.ResponseWriter, r *http.Request) {
 			if f.Registered {
 				result = fmt.Sprintf("0x%064x", 1)
 			}
+		}
+		if selector("getDelegator(address)") {
+			result = fmt.Sprintf("0x%064x%s", f.Bonded, strings.Repeat(fmt.Sprintf("%064x", 0), 6))
+		}
+		if selector("currentRoundInitialized()") && f.RoundUninitialized {
+			result = fmt.Sprintf("0x%064x", 0)
+		}
+		if selector("getTranscoder(address)") {
+			result = fmt.Sprintf("0x%064x%s", f.LastRewardRound, strings.Repeat(fmt.Sprintf("%064x", 0), 9))
+		}
+		if selector("getTranscoderEarningsPoolForRound(address,uint256)") {
+			result = fmt.Sprintf("0x%064x%s", 1, strings.Repeat(fmt.Sprintf("%064x", 0), 4))
+		}
+		if selector("transcoderToRewardCaller(address)") {
+			if common.HexToAddress(call.Input[len(call.Input)-40:]) == f.LookupError {
+				failure = "reward caller lookup unavailable"
+			}
+			result = fmt.Sprintf("0x%064x", f.RewardCaller.Bytes())
+		}
+		if selector("getNextTranscoderInPool(address)") {
+			result = fmt.Sprintf("0x%064x", 0)
 		}
 		if selector("usedTickets(bytes32)") {
 			hash := common.HexToHash("0x" + call.Input[10:])
@@ -303,6 +330,9 @@ func (f *RedemptionRPC) MineLocked(tx *types.Transaction, success bool) {
 		status = 1
 	}
 	f.Receipts[tx.Hash()] = &types.Receipt{TxHash: tx.Hash(), Status: status, BlockNumber: big.NewInt(10), BlockHash: f.ReceiptHeader.Hash(), Logs: []*types.Log{}}
+	if success && f.OnMine != nil {
+		f.OnMine(tx)
+	}
 	if success {
 		for hash, randomness := range f.Tickets {
 			if strings.Contains(hex.EncodeToString(tx.Data()), hex.EncodeToString(randomness[:])) {

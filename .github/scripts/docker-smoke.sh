@@ -23,7 +23,7 @@ docker run --rm --network none --read-only --cap-drop=ALL \
     cd /tmp
     expected="livepeer $1 ($2)"
     test "$(livepeer version)" = "$expected"
-    for component in orchestrator signer chain discovery redeemer; do
+    for component in orchestrator signer chain discovery redeemer reward-caller; do
       test "$("livepeer-$component" --version)" = "livepeer-$component version $expected"
       test "$(livepeer "$component" --version)" = "livepeer-$component version $expected"
       "livepeer-$component" --help > direct-help
