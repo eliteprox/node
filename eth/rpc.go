@@ -289,6 +289,15 @@ func (r *RPC) TransactionReceipt(ctx context.Context, hash ethcommon.Hash) (*typ
 	return receipt, nil
 }
 
+// TransactionKnown checks the pool by hash when a pending nonce read is stale.
+func (r *RPC) TransactionKnown(ctx context.Context, hash ethcommon.Hash) (bool, error) {
+	_, _, err := r.ethereum.TransactionByHash(ctx, hash)
+	if errors.Is(err, ethereum.NotFound) {
+		return false, nil
+	}
+	return err == nil, safeRPCError(err)
+}
+
 // miniHeader retains the RPC hash and Arbitrum's L1 clock, which geth's Header
 // does not expose. All quantities use geth's JSON decoders.
 type miniHeader struct {

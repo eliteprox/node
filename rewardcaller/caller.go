@@ -77,7 +77,7 @@ func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address
 	default:
 		r.Transaction, r.Err = c.Reward(ctx, orchestrator)
 		switch {
-		case errors.Is(r.Err, errPending), errors.Is(r.Err, errNotNeeded): // The held transaction's fate is unknown, not a failure.
+		case errors.Is(r.Err, errPending), errors.Is(r.Err, errNotNeeded):
 			r.Outcome, r.Err = outcomePending, nil
 		case r.Err != nil:
 			r.Outcome = outcomeFailed
@@ -88,7 +88,7 @@ func rewardOne(ctx context.Context, c chain, wallet, orchestrator common.Address
 	return r
 }
 
-// errPending means a transaction from this wallet is still unresolved, so nothing new is sent.
+// errPending defers the current orchestrator's reward to a later pass.
 var errPending = errors.New("wallet transaction pending")
 
 // protocol submits delegated reward calls from the dedicated wallet. At most one
@@ -99,9 +99,17 @@ type protocol struct {
 	key         *eth.Key
 	chainID     *big.Int
 	wait        eth.WaitOptions
-	outstanding *eth.SignedTransaction // Latest attempt not known to be resolved.
-	target      common.Address         // Orchestrator the outstanding transaction rewards.
-	replaced    uint64                 // Fee replacements already spent on it, across polls.
+	outstanding *eth.SignedTransaction         // Latest attempt not known to be resolved.
+	target      common.Address                 // Orchestrator the outstanding transaction rewards.
+	replaced    uint64                         // Fee replacements already spent on it, across polls.
+	attempts    []common.Hash                  // Every attempted hash on the outstanding nonce.
+	owners      map[common.Hash]common.Address // Target of each attempt.
+}
+
+func (p *protocol) clearOutstanding() {
+	p.outstanding = nil
+	p.attempts = nil
+	p.owners = nil
 }
 
 // Reward plans rewardForTranscoder, which simulates the call first: an
@@ -121,17 +129,47 @@ func (p *protocol) Reward(ctx context.Context, orchestrator common.Address) (com
 	if tx := p.outstanding; tx != nil {
 		switch {
 		case latest > tx.Nonce: // Mined; the next status read decides what is left to do.
-			p.outstanding = nil
+			p.clearOutstanding()
 			return tx.Hash, errPending
-		case pending == latest: // The node never kept it, so submit fresh on this nonce.
-			p.outstanding = nil
-		case p.target == orchestrator && p.replaced >= p.wait.MaxReplacements:
+		case pending < latest:
+			return tx.Hash, errPending
+		case p.target != orchestrator:
+			if p.replaced >= p.wait.MaxReplacements {
+				return tx.Hash, errPending
+			}
+			status, err := p.RewardStatus(ctx, p.target)
+			if err != nil {
+				return tx.Hash, stageError{"status", err}
+			}
+			if status.RewardCaller == wallet && status.Active && status.Initialized && !status.Rewarded() {
+				return tx.Hash, errPending
+			}
+			return p.replaceTarget(ctx, *tx, orchestrator)
+		case pending == latest: // A stale nonce read cannot prove the transaction was dropped.
+			known, err := p.RPC.TransactionKnown(ctx, tx.Hash)
+			if err != nil {
+				return tx.Hash, stageError{"transaction", err}
+			}
+			if !known {
+				if err := p.Broadcast(ctx, *tx); err != nil {
+					if p.replaced < p.wait.MaxReplacements {
+						return p.replaceTarget(ctx, *tx, orchestrator)
+					}
+					return tx.Hash, stageError{"broadcast", err}
+				}
+				return p.confirm(ctx, orchestrator, *tx)
+			}
+			if p.replaced >= p.wait.MaxReplacements {
+				return tx.Hash, errPending
+			}
+			return p.confirm(ctx, orchestrator, *tx)
+		case p.replaced >= p.wait.MaxReplacements:
 			return tx.Hash, errPending // Allowance spent: wait for the node, no further fee bumps.
-		case p.target == orchestrator:
+		default:
 			return p.confirm(ctx, orchestrator, *tx)
 		}
 	}
-	if pending > latest {
+	if pending != latest {
 		return common.Hash{}, errPending
 	}
 	plan, err := p.RewardForTranscoder(ctx, wallet, orchestrator)
@@ -143,8 +181,37 @@ func (p *protocol) Reward(ctx context.Context, orchestrator common.Address) (com
 	if err != nil {
 		return common.Hash{}, stageError{"sign", err}
 	}
-	p.outstanding, p.target, p.replaced = &signed, orchestrator, 0
-	if err = p.Broadcast(ctx, signed); err != nil {
+	if signed.Nonce != latest {
+		p.ResetNonceReservation(wallet)
+		return common.Hash{}, errPending
+	}
+	if err = p.BroadcastWithHook(ctx, signed, func() error {
+		p.outstanding, p.target, p.replaced = &signed, orchestrator, 0
+		p.attempts = []common.Hash{signed.Hash}
+		p.owners = map[common.Hash]common.Address{signed.Hash: orchestrator}
+		return nil
+	}); err != nil {
+		return signed.Hash, stageError{"broadcast", err}
+	}
+	return p.confirm(ctx, orchestrator, signed)
+}
+
+// replaceTarget keeps the held nonce while planning for the currently payable target.
+func (p *protocol) replaceTarget(ctx context.Context, previous eth.SignedTransaction, orchestrator common.Address) (common.Hash, error) {
+	plan, err := p.RewardForTranscoder(ctx, p.key.Address(), orchestrator)
+	if err != nil {
+		return previous.Hash, stageError{"simulate", err}
+	}
+	signed, err := p.PrepareReplacement(ctx, previous, plan, p.key, p.chainID)
+	if err != nil {
+		return previous.Hash, stageError{"sign", err}
+	}
+	if err = p.BroadcastWithHook(ctx, signed, func() error {
+		p.outstanding, p.target, p.replaced = &signed, orchestrator, p.replaced+1
+		p.attempts = append(p.attempts, signed.Hash)
+		p.owners[signed.Hash] = orchestrator
+		return nil
+	}); err != nil {
 		return signed.Hash, stageError{"broadcast", err}
 	}
 	return p.confirm(ctx, orchestrator, signed)
@@ -160,6 +227,7 @@ var errNotNeeded = errors.New("reward no longer needed or authorized")
 func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx eth.SignedTransaction) (common.Hash, error) {
 	wait := p.wait
 	wait.MaxReplacements -= p.replaced
+	wait.PriorAttempts = p.attempts
 	confirmation, err := p.WaitConfirmation(ctx, tx, p.key, wait, func(next eth.SignedTransaction, _ eth.TransactionPlan) error {
 		status, err := p.RewardStatus(ctx, orchestrator)
 		if err != nil {
@@ -169,13 +237,25 @@ func (p *protocol) confirm(ctx context.Context, orchestrator common.Address, tx 
 			return errNotNeeded
 		}
 		p.outstanding, p.replaced = &next, p.replaced+1
+		p.attempts = append(p.attempts, next.Hash)
+		p.owners[next.Hash] = orchestrator
 		return nil
 	})
-	if err != nil {
-		return tx.Hash, stageError{"confirm", err}
+	hash := tx.Hash
+	if confirmation.Hash != (common.Hash{}) {
+		hash = confirmation.Hash
+		owner := p.owners[hash]
+		p.clearOutstanding()
+		if owner != orchestrator {
+			return hash, errPending
+		}
+	} else if p.outstanding != nil {
+		hash = p.outstanding.Hash
 	}
-	p.outstanding = nil
-	return confirmation.Hash, nil
+	if err != nil {
+		return hash, stageError{"confirm", err}
+	}
+	return hash, nil
 }
 
 var rewardForTranscoder = crypto.Keccak256([]byte("rewardForTranscoderWithHint(address,address,address)"))[:4]

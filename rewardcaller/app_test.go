@@ -296,6 +296,211 @@ func TestRewardReusesNonceAfterRejectedBroadcast(t *testing.T) {
 	require.Equal(t, sent[0].Nonce(), sent[1].Nonce(), "a rejected transaction must not leave a nonce gap")
 }
 
+func TestRewardKeepsTransactionWhenPendingNonceIsStale(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 0)
+	f.Mu.Lock()
+	f.LoseNextResponse = true
+	f.Mu.Unlock()
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "broadcast", failureStage(err))
+	f.Mu.Lock()
+	f.StaleNonce = true
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), common.HexToAddress("0x1004"))
+	require.ErrorIs(t, err, errPending)
+	require.Len(t, f.Transactions(), 1)
+}
+
+func TestRewardRejectsInconsistentNonceReads(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	f.FinalizedNonce = 1
+	caller := newProtocol(t, serviceParams(t, f), 0)
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "confirm", failureStage(err))
+	f.Mu.Lock()
+	f.StaleNonce, f.StaleNonceValue = true, 0
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), common.HexToAddress("0x1004"))
+	require.ErrorIs(t, err, errPending)
+	require.Len(t, f.Transactions(), 1)
+}
+
+func TestRewardReplacesDroppedTargetOnSameNonce(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 1)
+	f.Mu.Lock()
+	f.RejectNext, f.MineAfter = true, 2
+	f.Mu.Unlock()
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "broadcast", failureStage(err))
+	f.Mu.Lock()
+	f.RewardCaller = common.HexToAddress("0x0200")
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), common.HexToAddress("0x1004"))
+	require.NoError(t, err)
+	sent := f.Transactions()
+	require.Len(t, sent, 2)
+	require.Equal(t, sent[0].Nonce(), sent[1].Nonce())
+}
+
+func TestRewardRetargetPreservesReceiptOwnership(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		success bool
+	}{
+		{"succeeded", true},
+		{"reverted", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := test.NewRedemptionRPC(t)
+			caller := newProtocol(t, serviceParams(t, f), 1)
+			f.Mu.Lock()
+			f.LoseNextResponse = true
+			f.Mu.Unlock()
+			_, err := caller.Reward(t.Context(), orchestrator)
+			require.Equal(t, "broadcast", failureStage(err))
+			original := f.Transactions()[0]
+			f.Mu.Lock()
+			f.RewardCaller = common.HexToAddress("0x0200")
+			f.OnMine = nil // Expose the receipt before the account nonce view advances.
+			f.OnSend = func(_ *types.Transaction) { f.MineLocked(original, tt.success) }
+			f.Mu.Unlock()
+			hash, err := caller.Reward(t.Context(), common.HexToAddress("0x1004"))
+			require.ErrorIs(t, err, errPending)
+			require.Equal(t, original.Hash(), hash)
+			require.Nil(t, caller.outstanding)
+			require.Len(t, f.Transactions(), 2)
+		})
+	}
+}
+
+func TestRewardSpentAllowanceSkipsStalePendingRead(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 0)
+	f.Mu.Lock()
+	f.LoseNextResponse = true
+	f.Mu.Unlock()
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "broadcast", failureStage(err))
+	f.Mu.Lock()
+	f.StaleNonce = true
+	f.Mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err = caller.Reward(ctx, orchestrator)
+	require.ErrorIs(t, err, errPending)
+	require.NoError(t, ctx.Err())
+}
+
+func TestRewardRepricesDroppedTransaction(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 1)
+	f.Mu.Lock()
+	f.RejectNext, f.MineAfter = true, 2
+	f.Mu.Unlock()
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "broadcast", failureStage(err))
+	original := f.Transactions()[0]
+	caller.BeforeBroadcast = func(_ context.Context, tx *types.Transaction) error {
+		if tx.Hash() == original.Hash() {
+			return errors.New("underpriced transaction")
+		}
+		return nil
+	}
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.NoError(t, err)
+	sent := f.Transactions()
+	require.Len(t, sent, 2)
+	require.Equal(t, original.Nonce(), sent[1].Nonce())
+	require.Greater(t, sent[1].GasFeeCap().Cmp(original.GasFeeCap()), 0)
+}
+
+func TestRewardResumedWaitChecksEarlierAttempts(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 2)
+	f.Mu.Lock()
+	f.OnSend = func(_ *types.Transaction) {
+		if len(f.Sent) == 2 {
+			f.ReceiptError = true
+		}
+	}
+	f.Mu.Unlock()
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "confirm", failureStage(err))
+	sent := f.Transactions()
+	require.Len(t, sent, 2)
+	f.Mu.Lock()
+	f.ReceiptError = false
+	f.Mu.Unlock()
+	f.Mine(sent[0], true)
+	f.Mu.Lock()
+	f.FinalizedNonce = 0 // Receipt is visible before the account nonce catches up.
+	f.Mu.Unlock()
+	hash, err := caller.Reward(t.Context(), orchestrator)
+	require.NoError(t, err)
+	require.Equal(t, sent[0].Hash(), hash)
+	require.Nil(t, caller.outstanding)
+}
+
+func TestRewardPreservesReplacementAfterPolicyFailure(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 1)
+	policy := broadcastPolicy(caller.Contracts, caller.chainID)
+	checks := 0
+	caller.BeforeBroadcast = func(ctx context.Context, tx *types.Transaction) error {
+		checks++
+		if checks == 2 {
+			return errors.New("temporary policy lookup failure")
+		}
+		return policy(ctx, tx)
+	}
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "confirm", failureStage(err))
+	require.Len(t, f.Transactions(), 1)
+	f.Mu.Lock()
+	f.MineAfter = 2
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.NoError(t, err)
+	require.Len(t, f.Transactions(), 2)
+}
+
+func TestRewardInitialPolicyFailureLeavesNonceFree(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 0)
+	caller.BeforeBroadcast = func(context.Context, *types.Transaction) error {
+		return errors.New("policy lookup unavailable")
+	}
+	_, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "broadcast", failureStage(err))
+	require.Nil(t, caller.outstanding)
+	require.Empty(t, f.Transactions())
+	caller.BeforeBroadcast = nil
+	f.Mu.Lock()
+	f.MineAfter = 1
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), common.HexToAddress("0x1004"))
+	require.NoError(t, err)
+	require.Len(t, f.Transactions(), 1)
+}
+
+func TestRewardReportsRevertedReplacementHash(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 1)
+	f.Mu.Lock()
+	f.MineAfter = 2
+	f.OnMine = func(tx *types.Transaction) { f.Receipts[tx.Hash()].Status = types.ReceiptStatusFailed }
+	f.Mu.Unlock()
+	hash, err := caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "confirm", failureStage(err))
+	require.ErrorContains(t, err, "reverted")
+	sent := f.Transactions()
+	require.Len(t, sent, 2)
+	require.Equal(t, sent[1].Hash(), hash)
+	require.Nil(t, caller.outstanding)
+}
+
 func TestRewardKeepsUnresolvedTransactionOnOneNonce(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
