@@ -59,7 +59,7 @@ type Params struct {
 	RedeemerDB                string             `optional:"true" file:"optional"`
 	KeystoreFile              string             `basepath:"source" optional:"true" descr:"Encrypted geth redemption account JSON file"`
 	KeystorePassword          *string            `secret:"true" optional:"true" descr:"Keystore decryption password"`
-	KeystorePasswordFile      string             `basepath:"source" secretfor:"KeystorePassword" descr:"Owner-only file containing the exact keystore password bytes"`
+	KeystorePasswordFile      string             `basepath:"source" secretfor:"KeystorePassword,trim" descr:"Owner-only keystore password file"`
 	RPCURL                    *url.URL           `name:"rpc-url" secret:"true" optional:"true"`
 	RPCURLFile                string             `basepath:"source" name:"rpc-url-file" secretfor:"RPCURL"`
 	ChainID                   *uint64            `min:"1"`

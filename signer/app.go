@@ -53,7 +53,7 @@ type Params struct {
 	Controller                  ethcommon.Address    `name:"controller-address" optional:"true" descr:"Livepeer Controller address"`
 	KeystoreFile                string               `basepath:"source" optional:"true" descr:"Encrypted geth account JSON file; otherwise discover in keystore/"`
 	KeystorePassword            *string              `secret:"true" required:"true" descr:"Keystore decryption password"`
-	KeystorePasswordFile        string               `basepath:"source" secretfor:"KeystorePassword" descr:"Owner-only file containing the exact keystore password bytes"`
+	KeystorePasswordFile        string               `basepath:"source" secretfor:"KeystorePassword,trim" descr:"Owner-only keystore password file"`
 	Orchestrators               []boa.Text[*url.URL] `name:"orchestrators" optional:"true"`
 	DiscoveryRefreshInterval    time.Duration        `default:"5m" descr:"Discovery inventory refresh interval"`
 	DiscoveryMaxFailedRefreshes int                  `default:"6" min:"0" descr:"Consecutive failed discovery refreshes before eviction"`

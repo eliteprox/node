@@ -8,7 +8,7 @@ RPCURLFile = "/run/secrets/livepeer-chain-rpc-url"
 # MaxFeePerGas = "1000000000" # Optional ceiling, wei per gas
 # KeystoreFile = "/run/secrets/livepeer-chain-keystore.json"
 # KeystorePasswordFile = "/run/secrets/livepeer-chain-keystore-password"
-# Both files must be owner-only. The password is read as exact bytes (no newline).
+# Both files must be owner-only. One trailing LF or CRLF is stripped from the password file.
 # Or use LIVEPEER_CHAIN_KEYSTORE_PASSWORD and omit KeystorePasswordFile.
 # Needed for --submit and local signing; see docs/configuration.md and docs/chain.md.
 # account create uses KeystoreFile as a new output path and the same password inputs.

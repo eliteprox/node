@@ -29,7 +29,7 @@ Flags:
       --controller-address string       Livepeer Controller address (env: LIVEPEER_CHAIN_CONTROLLER_ADDRESS)
       --data-dir string                 Component data directory; defaults to ~/.lpData/<network>/<component> (env: LIVEPEER_CHAIN_DATA_DIR) (default "$HOME/.lpData/arbitrum-one-mainnet/chain")
   -k, --keystore-file string            Encrypted geth account JSON file (env: LIVEPEER_CHAIN_KEYSTORE_FILE)
-      --keystore-password-file string   Owner-only file containing the exact keystore password bytes (env: LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE)
+      --keystore-password-file string   Owner-only keystore password file (env: LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE)
       --max-fee-per-gas string          Ceiling on the calculated transaction fee cap in wei per gas (env: LIVEPEER_CHAIN_MAX_FEE_PER_GAS)
       --network string                  Network name (custom networks require explicit chain settings) (env: LIVEPEER_CHAIN_NETWORK) (default "arbitrum-one-mainnet")
       --output string                    (default "text")

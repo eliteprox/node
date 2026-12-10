@@ -11,7 +11,8 @@ RPCURLFile = "/run/secrets/livepeer-rpc-url"
 # Optional per-request authorization; sends request headers and the ticket.
 # AuthWebhookFile = "/run/secrets/livepeer-redeemer-auth-url"
 # AuthWebhookHeadersFile = "/run/secrets/livepeer-redeemer-auth-headers"
-# Files containing credentials must be owner-only. Password bytes are exact.
+# Files containing credentials must be owner-only.
+# One trailing LF or CRLF is stripped from the keystore password file.
 # ChainID = 42161
 # Controller = "0xD8E8328501E9645d16Cf49539efC04f734606ee4"
 RedeemerTxTimeout = "5m"

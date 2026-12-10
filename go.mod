@@ -9,7 +9,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/holiman/uint256 v1.3.2
-	github.com/j0sh/boa v1.0.5
+	github.com/j0sh/boa v1.0.6
 	github.com/j0sh/minikafka v0.0.0-20261001174935-0bc8dcedd322
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3

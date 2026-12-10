@@ -32,7 +32,7 @@ HealthGrants = []
 # RedeemerDB = "payments.sqlite" # Default under the data directory.
 # KeystoreFile = "/run/secrets/livepeer-orchestrator-keystore.json" # Override discovery.
 # KeystorePasswordFile = "/run/secrets/livepeer-orchestrator-keystore-password"
-# Both files must be owner-only; the password is read as exact bytes (no newline).
+# Both files must be owner-only. One trailing LF or CRLF is stripped from the password file.
 # Or use LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD and omit KeystorePasswordFile.
 # RPCURLFile = "/run/secrets/livepeer-payment-rpc-url"
 # RedeemerTxTimeout = "5m" # Inclusion timeout per transaction attempt.

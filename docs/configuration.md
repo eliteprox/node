@@ -81,8 +81,8 @@ and Kafka credentials through file options or direct environment variables.
 Direct secret flags and TOML values are rejected. An environment secret cannot
 be combined with its file option.
 
-Credential files are read as exact bytes, including trailing newlines. For
-example, create a bootstrap credential without a newline:
+RPC URL, bootstrap, webhook, and Kafka credential files are read as exact bytes,
+including trailing newlines. Generate a bootstrap credential without a newline.
 
 ```sh
 umask 077
@@ -107,8 +107,11 @@ environment password. For signer, these are
 
 Keystore and password files must be regular files readable only by their owner;
 `0400` and `0600` are accepted. Secret-manager symlinks are accepted when their
-target files meet these requirements. Password files follow the exact-byte
-rules above; supply an empty file for a keystore without a password.
+target files meet these requirements. The CLI removes one trailing LF or CRLF
+from a keystore password file and preserves all other bytes. Supply an empty
+file for a keystore without a password. If the password itself ends with a
+newline, set `LIVEPEER_<COMPONENT>_KEYSTORE_PASSWORD` to the exact password and
+omit `KeystorePasswordFile`.
 
 Signer, redeemer, and orchestrators redeeming locally require these credentials
 at startup; chain needs them for submissions and local signing. Credential

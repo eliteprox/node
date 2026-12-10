@@ -35,7 +35,7 @@ Flags:
       --max-tickets-per-recipient int      Maximum unsettled tickets per recipient (env: LIVEPEER_ORCHESTRATOR_MAX_TICKETS_PER_RECIPIENT) (default 10000)
       --redeemer-db string                  (env: LIVEPEER_ORCHESTRATOR_REDEEMER_DB)
   -k, --keystore-file string               Encrypted geth redemption account JSON file (env: LIVEPEER_ORCHESTRATOR_KEYSTORE_FILE)
-      --keystore-password-file string      Owner-only file containing the exact keystore password bytes (env: LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD_FILE)
+      --keystore-password-file string      Owner-only keystore password file (env: LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD_FILE)
       --rpc-url-file string                 (env: LIVEPEER_ORCHESTRATOR_RPC_URL_FILE)
       --chain-id uint                       (env: LIVEPEER_ORCHESTRATOR_CHAIN_ID)
       --redeemer-tx-timeout duration       Inclusion timeout for each redemption transaction attempt (env: LIVEPEER_ORCHESTRATOR_REDEEMER_TX_TIMEOUT) (default 5m0s)

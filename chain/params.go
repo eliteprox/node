@@ -24,7 +24,7 @@ type OperatorParams struct {
 	Controller           ethcommon.Address  `name:"controller-address" optional:"true" persistent:"true" descr:"Livepeer Controller address"`
 	KeystoreFile         string             `basepath:"source" optional:"true" persistent:"true" descr:"Encrypted geth account JSON file"`
 	KeystorePassword     *string            `secret:"true" optional:"true" persistent:"true" descr:"Keystore decryption password"`
-	KeystorePasswordFile string             `basepath:"source" secretfor:"KeystorePassword" persistent:"true" descr:"Owner-only file containing the exact keystore password bytes"`
+	KeystorePasswordFile string             `basepath:"source" secretfor:"KeystorePassword,trim" persistent:"true" descr:"Owner-only keystore password file"`
 	MaxFeePerGas         *uint256.Int       `persistent:"true" descr:"Ceiling on the calculated transaction fee cap in wei per gas"`
 }
 
