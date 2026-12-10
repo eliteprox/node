@@ -606,6 +606,52 @@ Unit = "fixed"
 	require.ErrorContains(t, loadStatic(path, registry), "unknown static runner keys")
 }
 
+func TestStaticRunnerTokenPricesTOML(t *testing.T) {
+	const config = `[[Runners]]
+ID = "r"
+RunnerURL = "https://runner.example"
+App = "test"
+Mode = "single-shot"
+Capacity = 2
+[Runners.PriceInfo]
+Currency = "usd"
+Unit = "tokens"
+[Runners.PriceInfo.Prices]
+input_tokens = 0.01
+output_tokens = 0.04
+`
+	for _, tc := range []struct {
+		name, config, wantError string
+	}{
+		{"valid", config, ""},
+		{"missing rate", strings.Replace(config, "input_tokens = 0.01\n", "", 1), "positive input_tokens and output_tokens"},
+		{"zero rate", strings.Replace(config, "input_tokens = 0.01", "input_tokens = 0", 1), "positive input_tokens and output_tokens"},
+		{"unknown rate", config + "cache_tokens = 0.01\n", "invalid PriceInfo.Prices key"},
+		{"fixed with rates", strings.Replace(config, `Unit = "tokens"`, `Unit = "fixed"`, 1), "invalid PriceInfo.Prices key"},
+		{"hourly with rates", strings.Replace(config, `Unit = "tokens"`, `Unit = "hour"`, 1), "invalid PriceInfo.Prices key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "runners.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0600))
+			registry := NewRegistry("", "https://public.example", time.Second, time.Minute)
+			registry.SetWeiPerUSD(big.NewRat(100_000_000, 1))
+			err := loadStatic(path, registry)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			price, status, err := registry.PriceForRunner("r")
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, "tokens", price.Unit)
+			require.Equal(t, "wei", price.Currency)
+			require.Equal(t, "1", price.Prices["input_tokens"].String())
+			require.Equal(t, "4", price.Prices["output_tokens"].String())
+		})
+	}
+}
+
 func TestRedemptionValidationBeforeResources(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "payments.sqlite")
 	require.NoError(t, os.WriteFile(path, nil, 0600))

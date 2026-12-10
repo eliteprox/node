@@ -323,6 +323,11 @@ func loadStatic(path string, registry *Registry) error {
 		return fmt.Errorf("unknown static runner keys: %v", meta.Undecoded())
 	}
 	for _, item := range config.Runners {
+		for rate := range item.PriceInfo.Prices {
+			if item.PriceInfo.Unit != "tokens" || (rate != "input_tokens" && rate != "output_tokens") {
+				return fmt.Errorf("static runner %s: invalid PriceInfo.Prices key %q for unit %q", item.ID, rate, item.PriceInfo.Unit)
+			}
+		}
 		if err := registry.AddStatic(item); err != nil {
 			return err
 		}

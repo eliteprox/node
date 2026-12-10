@@ -24,7 +24,11 @@ dynamic runners, omit `RunnerConfig`.
 
 Static runners load from `RunnerConfig`: `[[Runners]]` tables with Go field
 names such as `RunnerURL`, `HealthURL`, and `HealthCode`, plus optional
-`[Runners.GPU]` and `[Runners.PriceInfo]`. Follow the
+`[Runners.GPU]` and `[Runners.PriceInfo]`. For single-shot token pricing, use
+`Currency = "usd"` and `Unit = "tokens"` in `[Runners.PriceInfo]`, then set
+positive numeric `input_tokens` and `output_tokens` rates in
+`[Runners.PriceInfo.Prices]`. Both rates are USD per million tokens.
+Fixed and hourly pricing continue to use the scalar `Price` field. Follow the
 [runner example](../configs/orchestrator/runners.example.toml); omit
 `BootstrapSecretFile` for static-only operation. Health URLs are checked every
 `HeartbeatInterval` (default five seconds). A runner with a health URL is unavailable

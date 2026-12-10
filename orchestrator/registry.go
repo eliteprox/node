@@ -31,7 +31,7 @@ type priceInfo struct {
 	PriceUSD  json.Number            `json:"price_usd,omitempty" toml:"-"`
 	Currency  string                 `json:"currency"`
 	Unit      string                 `json:"unit"`
-	Prices    map[string]json.Number `json:"prices,omitempty" toml:"-"`
+	Prices    map[string]json.Number `json:"prices,omitempty" toml:"Prices"`
 	PricesUSD map[string]json.Number `json:"prices_usd,omitempty" toml:"-"`
 }
 
