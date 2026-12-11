@@ -57,6 +57,7 @@ func TestDiscoveryLocalInventory(t *testing.T) {
 			require.NotContains(t, string(data), `"nodes"`)
 			require.NotContains(t, string(data), `"app_id"`)
 			require.NotContains(t, string(data), `"runner_id"`)
+			require.NotContains(t, string(data), `"orchestrator"`)
 			var entries []discoveryEntry
 			require.NoError(t, json.Unmarshal(data, &entries))
 			require.Len(t, entries, 1)

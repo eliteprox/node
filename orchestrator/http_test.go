@@ -533,6 +533,27 @@ func heartbeatHTTP(t *testing.T, server *Server, body any, credential string) *h
 	return response
 }
 
+func TestScalarHeartbeatOpenAPIURL(t *testing.T) {
+	registry, server := reviewServer(t, "http://127.0.0.1:1")
+	defer server.Close()
+	req := heartbeatRequest{RunnerID: "owner", RunnerURL: "https://runner.example", App: "example", OpenAPIURL: "https://docs.example/openapi.json"}
+	w := heartbeatHTTP(t, server, req, "bootstrap")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var registration heartbeatResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &registration))
+	require.Equal(t, 200, heartbeatHTTP(t, server, req, registration.HeartbeatSecret).Code)
+	require.Equal(t, req.OpenAPIURL, registry.Discovery()[0].Runners[0].OpenAPIURL)
+	nullLink := json.RawMessage(`{"runner_id":"owner","runner_url":"https://runner.example","app":"example","openapi_url":null}`)
+	require.Equal(t, 200, heartbeatHTTP(t, server, nullLink, registration.HeartbeatSecret).Code)
+	require.NotContains(t, string(mustJSON(t, registry.Discovery())), `"openapi_url"`)
+	req.OpenAPIURL = "http://docs.example/schema%2Fv2?format=json"
+	require.Equal(t, 200, heartbeatHTTP(t, server, req, registration.HeartbeatSecret).Code)
+	require.Equal(t, req.OpenAPIURL, registry.Discovery()[0].Runners[0].OpenAPIURL)
+	req.OpenAPIURL = ""
+	require.Equal(t, 200, heartbeatHTTP(t, server, req, registration.HeartbeatSecret).Code)
+	require.NotContains(t, string(mustJSON(t, registry.Discovery())), `"openapi_url"`)
+}
+
 func TestMultiAppHeartbeatRoutingAndVersions(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		require.NotEmpty(t, req.Header.Get("Livepeer-Session-Token"))
@@ -545,8 +566,10 @@ func TestMultiAppHeartbeatRoutingAndVersions(t *testing.T) {
 	registry.proxyTemplate = "https://{proxy}.apps.example"
 	persistent := registeredApp("persistent")
 	persistent.RunnerURL, persistent.Version, persistent.Proxy = upstream.URL+"/persistent", "app-v1", true
+	persistent.OpenAPIURL = "https://docs.example/persistent.json"
 	shot := registeredApp("")
 	shot.RunnerURL, shot.Version, shot.Mode, shot.Proxy, shot.Capacity = upstream.URL+"/shot", "app-v2", "single-shot", true, 1
+	shot.OpenAPIURL = "https://docs.example/single-shot.json"
 	payload := map[string]any{"runner_id": "owner", "version": "runner-v9", "apps": []appRequest{persistent, shot}}
 	w := heartbeatHTTP(t, server, payload, "bootstrap")
 	require.Equal(t, 200, w.Code, w.Body.String())
@@ -564,14 +587,17 @@ func TestMultiAppHeartbeatRoutingAndVersions(t *testing.T) {
 	inventory := registry.Discovery()[0].Runners
 	require.Len(t, inventory, 2)
 	versions := map[string]string{}
+	links := map[string]string{}
 	for _, item := range inventory {
 		require.Equal(t, "repeated-name", item.App)
 		versions[item.Mode] = item.Version
+		links[item.Mode] = item.OpenAPIURL
 		if item.Mode == "single-shot" {
 			require.Equal(t, "https://"+shot.ID+".apps.example", item.URL)
 		}
 	}
 	require.Equal(t, map[string]string{"persistent": "app-v1", "single-shot": "app-v2"}, versions)
+	require.Equal(t, map[string]string{"persistent": persistent.OpenAPIURL, "single-shot": shot.OpenAPIURL}, links)
 	sid, proxy, control, _, err := registry.Reserve("persistent")
 	require.NoError(t, err)
 	require.Contains(t, control, "/apps/persistent/session/"+sid)
@@ -583,7 +609,11 @@ func TestMultiAppHeartbeatRoutingAndVersions(t *testing.T) {
 	server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, registry.proxyURL(shot.ID)+"/hello", nil))
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Equal(t, shot.ID+"/shot/hello", w.Body.String())
-	payload["apps"] = []appRequest{persistent, shot}
+	cleared := struct {
+		appRequest
+		OpenAPIURL string `json:"openapi_url"`
+	}{appRequest: persistent}
+	payload["apps"] = []any{cleared, shot}
 	w = heartbeatHTTP(t, server, payload, response.HeartbeatSecret)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	var reconnect heartbeatResponse
@@ -591,6 +621,15 @@ func TestMultiAppHeartbeatRoutingAndVersions(t *testing.T) {
 	require.Empty(t, reconnect.HeartbeatSecret)
 	require.Equal(t, response.O2R, reconnect.O2R)
 	require.Equal(t, []string{sid}, reconnect.Apps[0].SessionIDs, "runner's empty session list must not release a session")
+	inventory = registry.Discovery()[0].Runners
+	require.Len(t, inventory, 2)
+	for _, item := range inventory {
+		if item.Mode == "persistent" {
+			require.NotContains(t, string(mustJSON(t, item)), `"openapi_url"`)
+		} else {
+			require.Equal(t, shot.OpenAPIURL, item.OpenAPIURL)
+		}
+	}
 	w = httptest.NewRecorder()
 	server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, response.O2R.URL+"/0", nil))
 	require.Equal(t, 200, w.Code)
@@ -651,12 +690,14 @@ func TestMultiAppSnapshotValidationIsAtomic(t *testing.T) {
 	defer server.Close()
 	registry.SetWeiPerUSD(big.NewRat(3600, 1))
 	first := registeredApp("first")
+	first.OpenAPIURL = "https://docs.example/first.json"
 	first.PriceInfo = priceInfo{Price: "1", Currency: "usd", Unit: "hour"}
 	initial := appHeartbeat(t, registry, "owner", "bootstrap", first)
 	appHeartbeat(t, registry, initial.RunnerID, initial.HeartbeatSecret, first)
 	before := registry.runners["owner"].Last
 	invalids := []appRequest{
 		{ID: "bad", App: "x", RunnerURL: "file:///bad"},
+		{ID: "bad", App: "x", RunnerURL: "https://runner.example", OpenAPIURL: "/openapi.json"},
 		{ID: "bad/id", App: "x", RunnerURL: "https://runner.example"},
 		{ID: "bad", App: "x", RunnerURL: "https://runner.example", Capacity: -1},
 		{ID: "bad", App: "x", RunnerURL: "https://runner.example", Mode: "unknown"},
@@ -667,6 +708,7 @@ func TestMultiAppSnapshotValidationIsAtomic(t *testing.T) {
 	for _, invalid := range invalids {
 		changed := first
 		changed.PriceInfo.Price = "2"
+		changed.OpenAPIURL = "https://docs.example/changed.json"
 		_, status, err := registry.Heartbeat(heartbeatRequest{RunnerID: "owner", Version: "changed", Apps: []appRequest{changed, invalid}}, initial.HeartbeatSecret)
 		require.Error(t, err)
 		require.Equal(t, 400, status)
@@ -675,10 +717,14 @@ func TestMultiAppSnapshotValidationIsAtomic(t *testing.T) {
 		price, _, err := registry.PriceForRunner("first")
 		require.NoError(t, err)
 		require.Equal(t, "1", price.Price.String())
+		require.Equal(t, first.OpenAPIURL, registry.Discovery()[0].Runners[0].OpenAPIURL)
 		require.Len(t, registry.apps, 1)
 	}
-	for _, scalar := range []string{"app", "runner_url", "mode", "proxy", "capacity", "price_info", "status", "metadata", "gpu", "session_ids"} {
+	for _, scalar := range []string{"app", "runner_url", "openapi_url", "mode", "proxy", "capacity", "price_info", "status", "metadata", "gpu", "session_ids"} {
 		for _, zero := range []any{nil, false, 0, ""} {
+			if scalar == "openapi_url" && zero == nil {
+				continue
+			}
 			body := map[string]any{"runner_id": "owner", "apps": []any{}, scalar: zero}
 			w := heartbeatHTTP(t, server, body, initial.HeartbeatSecret)
 			require.Equal(t, 400, w.Code, "%s=%v: %s", scalar, zero, w.Body.String())
@@ -689,9 +735,16 @@ func TestMultiAppSnapshotValidationIsAtomic(t *testing.T) {
 		w := heartbeatHTTP(t, server, map[string]any{"runner_id": "owner", "apps": apps}, initial.HeartbeatSecret)
 		require.Equal(t, 400, w.Code, w.Body.String())
 	}
+	mixed := json.RawMessage(`{"runner_id":"owner","appſ":[],"openapi_url":""}`)
+	require.Equal(t, 400, heartbeatHTTP(t, server, mixed, initial.HeartbeatSecret).Code)
+	require.Equal(t, before, registry.runners["owner"].Last)
 	oversized := map[string]any{"runner_id": "owner", "version": strings.Repeat("x", maxControlBody), "apps": []any{}}
 	require.Equal(t, 400, heartbeatHTTP(t, server, oversized, initial.HeartbeatSecret).Code)
 	require.Equal(t, before, registry.runners["owner"].Last)
+	nullLinks := json.RawMessage(`{"runner_id":"owner","openapi_url":null,"apps":[{"id":"first","app":"repeated-name","runner_url":"https://runner.example/base","price_info":{"price":1,"currency":"usd","unit":"hour"},"openapi_url":null}]}`)
+	require.Equal(t, 200, heartbeatHTTP(t, server, nullLinks, initial.HeartbeatSecret).Code)
+	require.Len(t, registry.Discovery()[0].Runners, 1)
+	require.NotContains(t, string(mustJSON(t, registry.Discovery())), `"openapi_url"`)
 	// Empty snapshots are valid and preserve an explicit empty apps array.
 	w := heartbeatHTTP(t, server, map[string]any{"runner_id": "owner", "apps": []any{}}, initial.HeartbeatSecret)
 	require.Equal(t, 200, w.Code, w.Body.String())

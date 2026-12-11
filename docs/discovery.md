@@ -4,7 +4,7 @@ Discovery collects and caches runner inventories from orchestrators and other
 discovery sources. It owns no runners and needs no runner or payment credentials.
 
 Copy the [configuration example](../configs/discovery/config.example.toml), set
-`Nodes` to your source base URLs, and run:
+`Nodes` to your discovery URLs, and run:
 
 ```sh
 livepeer discovery --config /etc/livepeer/discovery.toml
@@ -22,13 +22,19 @@ partial output. `--dump` is CLI-only and conflicts with `--print-config`.
 
 ## Sources and cache
 
-Each source is queried at `<base URL>/discovery`, retaining any deployment path.
-Duplicate URLs are skipped. Private sources require
-`Grants`, such as `127.0.0.1:8935` for a local orchestrator. Redirects and URLs in
-returned node metadata are not followed.
+Each entry in `Nodes` (`--nodes`) is normally a base URL. Discovery appends
+`/discovery` to it, preserving any deployment path. URLs with query parameters
+are polled as-is, for example
+`https://catalog.example/deployment/discovery?orchestrator=0x1111111111111111111111111111111111111111`.
+The same rules apply to the signer's `Orchestrators` (`--orchestrators`).
+
+Duplicate URLs are skipped. Standalone discovery's `--print-config`
+replaces source queries with `REDACTED`. Private sources require `Grants`, such
+as `127.0.0.1:8935` for a local orchestrator. Redirects and URLs in returned
+node metadata are not followed.
 
 Refreshes run at startup and every `RefreshInterval` (default `5m`), with at most
-five concurrent requests, a three-second timeout, and a 1 MiB limit per response.
+five concurrent requests, a three-second timeout, and a 3 MiB limit per response.
 HTTPS uses system trust. A successful response replaces that source's inventory,
 including when empty. Failures retain the cached inventory and last successful
 query time until `MaxFailedRefreshes` consecutive failures (default `6`). Set `0`
@@ -54,7 +60,7 @@ discovery has no public identity of its own. See the
 rules. `AdvertiseNodes` and `AdvertiseRunners` default to `true`; disabling either
 omits the metadata entry or runner entries, respectively. Disabling both returns
 `[]` and stops collection. Oversized responses are served with a warning, but
-signers reject responses larger than 1 MiB.
+signers reject responses larger than 3 MiB.
 
 The metrics listener defaults to `127.0.0.1:8940` and serves `/healthz`,
 `/readyz`, and `/metrics`, including source health, cached inventory, refresh
@@ -71,5 +77,5 @@ Orchestrators = ["http://127.0.0.1:8939"]
 DiscoveryGrants = ["127.0.0.1:8939"]
 ```
 
-The signer's existing application and GPU filters apply. Returned runner URLs
-continue to point to the owning orchestrator.
+The signer supports application, GPU, and orchestrator Ethereum address filters.
+Returned runner URLs point to the owning orchestrator.

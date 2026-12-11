@@ -5,7 +5,8 @@ commands read only their relevant settings. Use the
 [orchestrator](../configs/orchestrator/config.example.toml),
 [signer](../configs/signer/config.example.toml),
 [discovery](../configs/discovery/config.example.toml),
-[redeemer](../configs/redeemer/config.example.toml), and
+[redeemer](../configs/redeemer/config.example.toml),
+[reward caller](../configs/reward-caller/config.example.toml), and
 [chain](../configs/chain/config.example.toml) examples as starting points.
 
 ## Select configuration and storage
@@ -15,7 +16,7 @@ are ignored. Select a file with `--config FILE` or the component's `CONFIG`
 environment variable. An explicit config can set `Network` and `DataDir`.
 `--config=""` disables config discovery.
 
-`Network` defaults to `arbitrum-one-mainnet` for chain, signer, redeemer, and the
+`Network` defaults to `arbitrum-one-mainnet` for chain, signer, redeemer, reward caller, and the
 orchestrator's `redemptions` and `migrate` commands. The orchestrator service
 defaults to `offchain`. Arbitrum supplies chain, Controller, and ETH/USD feed
 defaults. Custom networks require explicit chain and Controller settings.
@@ -81,8 +82,8 @@ and Kafka credentials through file options or direct environment variables.
 Direct secret flags and TOML values are rejected. An environment secret cannot
 be combined with its file option.
 
-Credential files are read as exact bytes, including trailing newlines. For
-example, create a bootstrap credential without a newline:
+RPC URL, bootstrap, webhook, and Kafka credential files are read as exact bytes,
+including trailing newlines. Generate a bootstrap credential without a newline.
 
 ```sh
 umask 077
@@ -96,7 +97,7 @@ Redeemer webhook URL and headers files must be owner-only regular files.
 
 ## Ethereum keystores
 
-Chain, signer, redeemer, and orchestrators redeeming locally discover geth
+Chain, signer, redeemer, reward caller, and orchestrators redeeming locally discover geth
 accounts in the keystore directory described above. A sole account is selected automatically;
 use `Account` / `--account` to select among accounts or `KeystoreFile` /
 `--keystore-file` to bypass discovery.
@@ -107,10 +108,13 @@ environment password. For signer, these are
 
 Keystore and password files must be regular files readable only by their owner;
 `0400` and `0600` are accepted. Secret-manager symlinks are accepted when their
-target files meet these requirements. Password files follow the exact-byte
-rules above; supply an empty file for a keystore without a password.
+target files meet these requirements. The CLI removes one trailing LF or CRLF
+from a keystore password file and preserves all other bytes. Supply an empty
+file for a keystore without a password. If the password itself ends with a
+newline, set `LIVEPEER_<COMPONENT>_KEYSTORE_PASSWORD` to the exact password and
+omit `KeystorePasswordFile`.
 
-Signer, redeemer, and orchestrators redeeming locally require these credentials
+Signer, redeemer, reward caller, and orchestrators redeeming locally require these credentials
 at startup; chain needs them for submissions and local signing. Credential
 changes require a restart or a new chain invocation.
 

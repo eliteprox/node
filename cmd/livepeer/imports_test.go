@@ -72,9 +72,10 @@ func forbiddenImport(file, dep string) string {
 	if local == "discovery/shared" {
 		return ""
 	}
-	for _, component := range []string{"orchestrator", "signer", "chain", "discovery", "redeemer"} {
+	// Package directory -> component command name.
+	for component, command := range map[string]string{"orchestrator": "orchestrator", "signer": "signer", "chain": "chain", "discovery": "discovery", "redeemer": "redeemer", "rewardcaller": "reward-caller"} {
 		if local == component || strings.HasPrefix(local, component+"/") {
-			if strings.HasPrefix(file, "cmd/livepeer-"+component+"/") || strings.HasPrefix(file, component+"/") {
+			if strings.HasPrefix(file, "cmd/livepeer-"+command+"/") || strings.HasPrefix(file, component+"/") {
 				continue
 			}
 			return "cross-component or shared-to-component import"

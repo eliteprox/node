@@ -65,6 +65,7 @@ func (g *runnerGPU) UnmarshalJSON(data []byte) error {
 type appRequest struct {
 	ID         string     `json:"id,omitempty"`
 	RunnerURL  string     `json:"runner_url"`
+	OpenAPIURL string     `json:"openapi_url,omitempty"`
 	Version    string     `json:"version"`
 	Metadata   string     `json:"metadata"`
 	GPU        *runnerGPU `json:"gpu,omitempty"`
@@ -88,6 +89,7 @@ type heartbeatRequest struct {
 	Apps       []appRequest `json:"apps,omitzero"`
 	RunnerID   string       `json:"runner_id"`
 	RunnerURL  string       `json:"runner_url"`
+	OpenAPIURL string       `json:"openapi_url,omitempty"`
 	Version    string       `json:"version"`
 	Metadata   string       `json:"metadata"`
 	GPU        *runnerGPU   `json:"gpu,omitempty"`
@@ -112,7 +114,6 @@ type heartbeatResponse struct {
 	O2R               *trickleChannel `json:"o2r,omitempty"`
 }
 
-// Presence matters: even null or zero-valued legacy fields conflict with apps.
 func (req *heartbeatRequest) UnmarshalJSON(data []byte) error {
 	type plain heartbeatRequest
 	var value plain
@@ -123,17 +124,19 @@ func (req *heartbeatRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	normalized := make(map[string]json.RawMessage, len(fields))
 	for key, raw := range fields {
-		normalized[strings.ToLower(key)] = raw
-	}
-	if raw, exists := normalized["apps"]; exists {
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		isNull := bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+		if isNull && strings.EqualFold(key, "apps") {
 			return errors.New("apps must be an array")
 		}
-		for _, field := range []string{"app", "runner_url", "mode", "proxy", "capacity", "price_info", "status", "metadata", "gpu", "session_ids"} {
-			if _, exists := normalized[field]; exists {
-				return fmt.Errorf("apps cannot be mixed with %s", field)
+		if isNull && strings.EqualFold(key, "openapi_url") && value.OpenAPIURL == "" {
+			continue
+		}
+		if value.Apps != nil {
+			for _, field := range []string{"app", "runner_url", "openapi_url", "mode", "proxy", "capacity", "price_info", "status", "metadata", "gpu", "session_ids"} {
+				if strings.EqualFold(key, field) {
+					return fmt.Errorf("apps cannot be mixed with %s", field)
+				}
 			}
 		}
 	}
@@ -142,7 +145,7 @@ func (req *heartbeatRequest) UnmarshalJSON(data []byte) error {
 }
 
 func (req heartbeatRequest) scalarApp() appRequest {
-	return appRequest{ID: req.RunnerID, RunnerURL: req.RunnerURL, Version: req.Version, Metadata: req.Metadata, GPU: req.GPU, Status: req.Status, Mode: req.Mode, Proxy: req.Proxy, App: req.App, Capacity: req.Capacity, PriceInfo: req.PriceInfo, SessionIDs: req.SessionIDs}
+	return appRequest{ID: req.RunnerID, RunnerURL: req.RunnerURL, OpenAPIURL: req.OpenAPIURL, Version: req.Version, Metadata: req.Metadata, GPU: req.GPU, Status: req.Status, Mode: req.Mode, Proxy: req.Proxy, App: req.App, Capacity: req.Capacity, PriceInfo: req.PriceInfo, SessionIDs: req.SessionIDs}
 }
 
 type trickleChannel struct {
@@ -246,7 +249,7 @@ type Registry struct {
 
 const (
 	maxRunners       = 256
-	maxAppsPerRunner = 512
+	maxAppsPerRunner = 1024
 	maxApps          = 1024
 	maxDrainTimeout  = 12 * time.Hour
 )
@@ -418,6 +421,11 @@ func validateApp(req *appRequest) error {
 	}
 	if _, err := destination.ParseURL(req.RunnerURL); err != nil {
 		return errors.New("runner_url must be an absolute HTTP or HTTPS URL")
+	}
+	if req.OpenAPIURL != "" {
+		if _, err := destination.ParseURL(req.OpenAPIURL); err != nil {
+			return errors.New("openapi_url must be an absolute HTTP or HTTPS URL")
+		}
 	}
 	if req.Mode != "" && req.Mode != "persistent" && req.Mode != "single-shot" {
 		return errors.New("mode must be persistent or single-shot")
@@ -681,6 +689,7 @@ func (r *Registry) removeRunner(current *runner, cause error, reason, event stri
 type discoveryRunner struct {
 	ObservedAt        string     `json:"observed_at"`
 	URL               string     `json:"url"`
+	OpenAPIURL        string     `json:"openapi_url,omitempty"`
 	App               string     `json:"app"`
 	Version           string     `json:"version,omitempty"`
 	Metadata          string     `json:"metadata,omitempty"`
@@ -701,7 +710,10 @@ type discoveryEntry = discovery.Entry[discoveryRunner]
 func (r *Registry) Discovery() []discoveryEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	result := []discoveryRunner{}
+	entry := discoveryEntry{Address: r.service, Runners: []discoveryRunner{}}
+	if r.server != nil && r.server.payment != nil {
+		entry.Orchestrator = r.server.payment.recipient.Hex()
+	}
 	observed := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, id := range slices.Sorted(maps.Keys(r.apps)) {
 		item := r.apps[id]
@@ -709,9 +721,9 @@ func (r *Registry) Discovery() []discoveryEntry {
 			continue
 		}
 		available := max(0, item.Capacity-len(item.Sessions))
-		result = append(result, discoveryRunner{ObservedAt: observed, URL: r.discoveryURL(id, item), App: item.App, Version: item.Version, Metadata: item.Metadata, GPU: item.GPU, Mode: item.Mode, Capacity: item.Capacity, CapacityUsed: len(item.Sessions), CapacityAvailable: available, PriceInfo: item.PriceInfo})
+		entry.Runners = append(entry.Runners, discoveryRunner{ObservedAt: observed, URL: r.discoveryURL(id, item), OpenAPIURL: item.OpenAPIURL, App: item.App, Version: item.Version, Metadata: item.Metadata, GPU: item.GPU, Mode: item.Mode, Capacity: item.Capacity, CapacityUsed: len(item.Sessions), CapacityAvailable: available, PriceInfo: item.PriceInfo})
 	}
-	return []discoveryEntry{{Address: r.service, Runners: result}}
+	return []discoveryEntry{entry}
 }
 
 // Admission depends on readiness; admitted sessions depend only on liveness.
@@ -1120,6 +1132,7 @@ type StaticRunner struct {
 	ID         string
 	Proxy      bool
 	RunnerURL  string
+	OpenAPIURL string
 	Version    string
 	Metadata   string
 	GPU        *runnerGPU
@@ -1136,7 +1149,7 @@ func (r *Registry) AddStatic(config StaticRunner) error {
 	if !validRouteID(config.ID) {
 		return errors.New("static runner id must be a route-safe identifier")
 	}
-	req := appRequest{ID: config.ID, Proxy: config.Proxy, RunnerURL: config.RunnerURL, Version: config.Version, Metadata: config.Metadata, GPU: config.GPU, App: config.App, Mode: config.Mode, Status: config.Status, Capacity: config.Capacity, PriceInfo: config.PriceInfo}
+	req := appRequest{ID: config.ID, Proxy: config.Proxy, RunnerURL: config.RunnerURL, OpenAPIURL: config.OpenAPIURL, Version: config.Version, Metadata: config.Metadata, GPU: config.GPU, App: config.App, Mode: config.Mode, Status: config.Status, Capacity: config.Capacity, PriceInfo: config.PriceInfo}
 	if err := validateApp(&req); err != nil {
 		return fmt.Errorf("static runner %s: %w", config.ID, err)
 	}

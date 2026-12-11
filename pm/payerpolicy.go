@@ -42,7 +42,7 @@ func (p PayerPolicy) Check(params TicketParams, count int, funds PayerFunds) err
 	if err := ValidatePayerFunds(funds); err != nil {
 		return fmt.Errorf("%w: %v", ErrPayerUnavailable, err)
 	}
-	if params.FaceValue == nil || params.WinProb == nil || params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 || count < 1 || count > 100 {
+	if params.FaceValue == nil || params.WinProb == nil || params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 || count < 1 || count > MaxTicketBatchSize {
 		return errors.New("invalid ticket exposure")
 	}
 	ev := ticketEV(params.FaceValue, params.WinProb)

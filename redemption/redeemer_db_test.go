@@ -29,7 +29,7 @@ func TestNonTransactionSettlementStatus(t *testing.T) {
 			f := newRecoveryRPC(t)
 			s, _ := boundStore(t, "orchestrator", "http://redeemer.example", DefaultLimits)
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			if mode == "acknowledged" {
 				require.NoError(t, s.delivery(t.Context(), ticket, "acknowledged", 0))
 			}
@@ -59,7 +59,7 @@ func TestReceiptSweepRevisitsHistoryDuringAppends(t *testing.T) {
 			chain, key := f.Chain(t), recoveryKey(t)
 			s, _ := boundStore(t, "orchestrator", "chain", DefaultLimits)
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			initial, err := chain.PrepareRedemption(t.Context(), key, big.NewInt(1), redeemTicket(ticket))
 			require.NoError(t, err)
 			var previous *types.Transaction
@@ -262,4 +262,28 @@ func TestRedemptionRollbackPreservesTransactionProgress(t *testing.T) {
 			require.EqualValues(t, 1, floor, "protected rollback must leave history intact")
 		})
 	}
+}
+
+func TestAdaptiveAdmissionChecksFullBatch(t *testing.T) {
+	f := newRecoveryRPC(t)
+	s, ticket := f.store(t, 9)
+	first, second := nextRecoveryTicket(ticket, 10), nextRecoveryTicket(ticket, 11)
+	reserve := new(big.Int).Mul(ticket.FaceValue, big.NewInt(2))
+	collateral := new(big.Int).Mul(reserve, big.NewInt(10))
+	funding := &ReceiptFunding{Recipient: ticket.Recipient, Reserve: reserve, FaceValue: ticket.FaceValue, BatchSize: 2}
+	admit := func(tickets []*pm.SignedTicket) error {
+		return s.StoreFundedWinningTickets(t.Context(), ticket.PayerAddress, first.RecipientRandHash, collateral, tickets, f.CollateralSnapshot(), funding)
+	}
+	for _, tickets := range [][]*pm.SignedTicket{nil, {first}, {first, second}} {
+		require.ErrorIs(t, admit(tickets), pm.ErrPayerUnavailable)
+	}
+	funding.Reserve.Add(funding.Reserve, ticket.FaceValue)
+	limits := s.limits
+	s.limits = Limits{Pending: 2, PerRecipient: 2}
+	require.ErrorIs(t, admit(nil), ErrCapacity)
+	s.limits = limits
+	require.NoError(t, admit([]*pm.SignedTicket{first}))
+	count, err := s.WinningTicketCount(ticket.PayerAddress)
+	require.NoError(t, err)
+	require.Equal(t, 2, count, "admission stores only actual wins")
 }

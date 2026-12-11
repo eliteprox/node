@@ -105,6 +105,7 @@ func TestPaidHTTPStartup(t *testing.T) {
 			address := fmt.Sprintf("http://127.0.0.1:%d", mainPort)
 			p := paymentKeystoreParams(t, "http://127.0.0.1:1")
 			p.HeartbeatInterval = time.Second
+			p.TicketFaceValue, p.TicketWinProb = uint256.NewInt(100), nil
 			p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
 			key, err := eth.OpenKeystoreFile(p.KeystoreFile, p.KeystorePasswordFile)
 			require.NoError(t, err)
@@ -182,7 +183,6 @@ func TestPaidHTTPStartup(t *testing.T) {
 				defer store.Close()
 				require.NoError(t, store.StoreWinningTicket(&pm.SignedTicket{Ticket: &pm.Ticket{PayerAddress: recipient, Recipient: recipient, FaceValue: big.NewInt(1000), WinProb: big.NewInt(100), TicketNonce: 1, RecipientRandHash: crypto.Keccak256Hash([]byte("failed ticket")), CreationRound: 1, CreationRoundBlockHash: rpc.State().RoundHash, ParamsExpirationBlock: big.NewInt(0)}, Sig: make([]byte, 65), RecipientRand: big.NewInt(1)}))
 			}
-			releaseDependencies()
 			response, err = client.Get(address + "/external/discovery")
 			require.NoError(t, err)
 			defer response.Body.Close()
@@ -190,6 +190,8 @@ func TestPaidHTTPStartup(t *testing.T) {
 			require.NoError(t, json.NewDecoder(response.Body).Decode(&entries))
 			require.Len(t, entries, 1)
 			require.Equal(t, p.ServiceURL.String(), entries[0].Address)
+			require.Equal(t, recipient.Hex(), entries[0].Orchestrator)
+			releaseDependencies()
 			payer := paymentTestKey(t)
 			request, err := http.NewRequest(http.MethodPost, address+"/external/apps/r/session", nil)
 			require.NoError(t, err)
@@ -215,6 +217,8 @@ func TestPaidHTTPStartup(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, recipient.Bytes(), info.Address)
 			require.Equal(t, recipient.Bytes(), info.TicketParams.Recipient)
+			require.Equal(t, uint64(100), new(big.Int).SetBytes(info.TicketParams.FaceValue).Uint64())
+			require.Equal(t, uint64(3), new(big.Int).Quo(new(big.Int).Mul(new(big.Int).SetBytes(info.TicketParams.WinProb), big.NewInt(100)), maxWinProb).Uint64())
 			require.Eventually(t, func() bool {
 				ready, err := client.Get(metricsURL + "/readyz")
 				if err != nil {
@@ -576,9 +580,11 @@ func TestValidationBeforeStartup(t *testing.T) {
 
 func TestStaticRunnerTOML(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runners.toml")
+	const schemaURL = "https://docs.example/openapi.json"
 	config := `[[Runners]]
 ID = "r"
 RunnerURL = "https://runner.example/base"
+OpenAPIURL = "` + schemaURL + `"
 App = "test"
 HealthCode = 204
 [Runners.GPU]
@@ -596,8 +602,11 @@ Unit = "fixed"
 	require.NoError(t, loadStatic(path, registry))
 	runner := registry.apps["r"]
 	require.Equal(t, 204, runner.HealthCode)
+	require.Equal(t, schemaURL, registry.Discovery()[0].Runners[0].OpenAPIURL)
 	require.Equal(t, "1.5", runner.USDQuote.Price.String())
 	require.Equal(t, &runnerGPU{ID: "0", Name: "H100", VRAMMB: 80000}, runner.GPU)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(config, schemaURL, "/openapi.json", 1)), 0600))
+	require.ErrorContains(t, loadStatic(path, registry), "openapi_url must be an absolute HTTP or HTTPS URL")
 	for _, price := range []string{"", "Price = 0\n", "Price = 0.0\n"} {
 		require.NoError(t, os.WriteFile(path, []byte(strings.Replace(config, "Price = 1.5\n", price, 1)), 0600))
 		require.ErrorContains(t, loadStatic(path, registry), "positive")

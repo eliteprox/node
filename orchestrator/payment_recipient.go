@@ -14,29 +14,24 @@ import (
 // Ported from go-livepeer/pm/recipient.go at bd645a09266833fb859053445d9ac85846330756.
 // Originally by Yondon Fu, with parameter authentication by Nico Vergauwen:
 // 3159761196f5cafca93cdd6b6b40bead5e4ce80c and 5933bc2cfd57a54799d355aa7c78aa1094074c42.
-// Preserve the HMAC inputs and their encoding: this derives the private lottery
-// value and authenticates the advertised parameters without persisting them.
-func (e *PaymentEngine) recipientRand(seed *big.Int, payer ethcommon.Address, faceValue *big.Int, winProb *big.Int, expirationBlock *big.Int, price *big.Rat, ticketExpirationParams *pm.TicketExpirationParams) *big.Int {
-	return e.recipientRandPriced(seed, payer, faceValue, winProb, expirationBlock, price, ticketExpirationParams, wire.TokenPrice{})
-}
-
-// recipientRandPriced keeps the legacy HMAC for seconds and fixed prices.
-// A tokens session appends both rates as fixed-width integers so the pair
-// cannot be swapped without changing the ticket commitment.
-func (e *PaymentEngine) recipientRandPriced(seed *big.Int, payer ethcommon.Address, faceValue *big.Int, winProb *big.Int, expirationBlock *big.Int, price *big.Rat, ticketExpirationParams *pm.TicketExpirationParams, tokens wire.TokenPrice) *big.Int {
+// The HMAC encodes fixed-width fields followed by the manifest. A tokens session
+// then appends both rates as fixed-width integers, so the pair cannot be swapped
+// without changing the ticket commitment. Seconds and fixed prices append nothing.
+func (e *PaymentEngine) recipientRand(manifest string, payer ethcommon.Address, params pm.TicketParams, price wire.PriceInfo, tokens wire.TokenPrice) *big.Int {
 	h := hmac.New(sha256.New, e.secret[:])
-	msg := append(seed.Bytes(), payer.Bytes()...)
-	msg = append(msg, faceValue.Bytes()...)
-	msg = append(msg, winProb.Bytes()...)
-	msg = append(msg, expirationBlock.Bytes()...)
-	msg = append(msg, price.Num().Bytes()...)
-	msg = append(msg, price.Denom().Bytes()...)
-	msg = append(msg, ticketExpirationParams.AuxData()...)
+	msg := append([]byte("livepeer/node/payment-recipient/v1"), payer[:]...)
+	msg = append(msg, params.Recipient[:]...)
+	var field [32]byte
+	for _, value := range [...]*big.Int{params.Seed, params.FaceValue, params.WinProb, params.ExpirationBlock} {
+		msg = append(msg, value.FillBytes(field[:])...)
+	}
+	msg = binary.BigEndian.AppendUint64(msg, uint64(price.PricePerUnit))
+	msg = binary.BigEndian.AppendUint64(msg, uint64(price.UnitsPerPrice))
+	msg = append(msg, params.ExpirationParams.AuxData()...)
+	msg = append(msg, manifest...)
 	if !tokens.IsZero() {
-		var rates [16]byte
-		binary.BigEndian.PutUint64(rates[:8], uint64(tokens.InputWeiPerToken))
-		binary.BigEndian.PutUint64(rates[8:], uint64(tokens.OutputWeiPerToken))
-		msg = append(msg, rates[:]...)
+		msg = binary.BigEndian.AppendUint64(msg, uint64(tokens.InputWeiPerToken))
+		msg = binary.BigEndian.AppendUint64(msg, uint64(tokens.OutputWeiPerToken))
 	}
 	h.Write(msg)
 	return new(big.Int).SetBytes(h.Sum(nil))

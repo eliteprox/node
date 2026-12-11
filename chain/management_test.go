@@ -568,8 +568,13 @@ func TestNoOpsAndPrerequisiteErrors(t *testing.T) {
 		})
 	}
 	f := newManagementFixture(t)
-	f.failSimulation = "rewardForTranscoderWithHint"
 	_, err := f.run(t, "reward", "call", "--orchestrator", "0x0000000000000000000000000000000000001234")
+	require.ErrorContains(t, err, "is not the reward caller for 0x0000000000000000000000000000000000001234")
+	require.Empty(t, f.simulations, "an unauthorized caller is refused before simulation")
+	f = newManagementFixture(t)
+	f.reads["transcoderToRewardCaller"] = []any{common.HexToAddress(testAccount)}
+	f.failSimulation = "rewardForTranscoderWithHint"
+	_, err = f.run(t, "reward", "call", "--orchestrator", "0x0000000000000000000000000000000000001234")
 	require.ErrorContains(t, err, "simulation failed")
 }
 

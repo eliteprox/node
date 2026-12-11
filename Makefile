@@ -14,6 +14,7 @@ build:
 	$(GO) build -ldflags '$(LDFLAGS)' -o bin/livepeer-chain ./cmd/livepeer-chain
 	$(GO) build -ldflags '$(LDFLAGS)' -o bin/livepeer-discovery ./cmd/livepeer-discovery
 	$(GO) build -ldflags '$(LDFLAGS)' -o bin/livepeer-redeemer ./cmd/livepeer-redeemer
+	$(GO) build -ldflags '$(LDFLAGS)' -o bin/livepeer-reward-caller ./cmd/livepeer-reward-caller
 
 test:
 	$(GO) test -race ./...

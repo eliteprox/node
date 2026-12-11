@@ -120,9 +120,6 @@ func HandlerWithAuthorization(s *RedeemerDB, authorize func(http.ResponseWriter,
 			return
 		}
 		t, err := req.Ticket.SignedTicket()
-		if err == nil {
-			err = ValidateTicket(t)
-		}
 		if err != nil {
 			http.Error(w, "invalid winning ticket", 400)
 			return
@@ -131,8 +128,15 @@ func HandlerWithAuthorization(s *RedeemerDB, authorize func(http.ResponseWriter,
 		defer cancel()
 		if err = s.Admit(ctx, t); err != nil {
 			status := 503
-			if errors.Is(err, ErrConflict) {
+			switch {
+			case errors.Is(err, ErrConflict):
 				status = 409
+			case errors.Is(err, errInvalidWinningTicket):
+				http.Error(w, errInvalidWinningTicket.Error(), http.StatusBadRequest)
+				return
+			case errors.Is(err, errInvalidTicketLifetime):
+				http.Error(w, errInvalidTicketLifetime.Error(), http.StatusBadRequest)
+				return
 			}
 			http.Error(w, http.StatusText(status), status)
 			return

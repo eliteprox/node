@@ -27,28 +27,10 @@ type Server struct {
 	metrics                          *observability.Metrics
 	logger                           *slog.Logger
 	mux                              *http.ServeMux
-	urls                             []*url.URL
+	hasSources                       bool
 	interval                         time.Duration
 	advertiseNodes, advertiseRunners bool
 	collector                        *discovery.Collector[discoveryRunner]
-}
-
-func discoveryBases(p Params) ([]*url.URL, error) {
-	urls := make([]*url.URL, 0, len(p.Nodes))
-	seen := map[string]bool{}
-	for _, item := range p.Nodes {
-		if err := discovery.ValidateURL(item.Value); err != nil {
-			return nil, err
-		}
-		u := item.Value.Clone()
-		u.RawPath = strings.TrimRight(u.EscapedPath(), "/")
-		u.Path, _ = url.PathUnescape(u.RawPath)
-		if !seen[u.String()] {
-			seen[u.String()] = true
-			urls = append(urls, u)
-		}
-	}
-	return urls, nil
 }
 
 // NewServer configures an inventory collector without runner or payment dependencies.
@@ -62,9 +44,13 @@ func NewServer(p Params, logger *slog.Logger) (*Server, error) {
 	if p.MaxFailedRefreshes < 0 {
 		return nil, errors.New("--max-failed-refreshes must be nonnegative")
 	}
-	urls, err := discoveryBases(p)
-	if err != nil {
-		return nil, err
+	endpoints := make([]*url.URL, 0, len(p.Nodes))
+	for _, node := range p.Nodes {
+		endpoint, err := discovery.StaticEndpoint(node.Value)
+		if err != nil {
+			return nil, err
+		}
+		endpoints = append(endpoints, endpoint)
 	}
 	policy, err := destination.New("discovery", p.Grants)
 	if err != nil {
@@ -75,18 +61,9 @@ func NewServer(p Params, logger *slog.Logger) (*Server, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	metrics := observability.New("discovery")
 	s := &Server{metrics: metrics, logger: logger.With("component", "discovery"), mux: http.NewServeMux(),
-		urls: urls, interval: p.RefreshInterval,
+		hasSources: len(endpoints) > 0, interval: p.RefreshInterval,
 		advertiseNodes: p.AdvertiseNodes, advertiseRunners: p.AdvertiseRunners,
 		collector: &discovery.Collector[discoveryRunner]{Client: client, MaxFailures: max(1, p.MaxFailedRefreshes), Logger: logger.With("component", "discovery"), Observe: metrics.Discovery}}
-	endpoints := make([]*url.URL, 0, len(urls))
-	for _, base := range urls {
-		endpoint := base.Clone()
-		endpoint.Path += "/discovery"
-		if endpoint.RawPath != "" {
-			endpoint.RawPath += "/discovery"
-		}
-		endpoints = append(endpoints, endpoint)
-	}
 	s.collector.SetSources(endpoints)
 	s.mux.HandleFunc("GET /discovery", s.discovery)
 	metrics.Snapshot(s.collector.CollectMetrics)
@@ -129,7 +106,7 @@ func (s *Server) discoveryBody(ctx context.Context) ([]byte, error) {
 // dump collects one complete inventory on a fresh server, then closes it.
 func (s *Server) dump(ctx context.Context, out io.Writer) error {
 	defer s.Close()
-	collect := len(s.urls) > 0 && (s.advertiseNodes || s.advertiseRunners)
+	collect := s.hasSources && (s.advertiseNodes || s.advertiseRunners)
 	if collect {
 		s.collector.Refresh(ctx, false)
 	}
@@ -159,49 +136,56 @@ func (s *Server) dump(ctx context.Context, out io.Writer) error {
 // Run refreshes immediately and periodically until ctx ends. Run it once and
 // wait for it to return before closing the server.
 func (d *Server) Run(ctx context.Context) {
-	if (!d.advertiseNodes && !d.advertiseRunners) || len(d.urls) == 0 {
+	if (!d.advertiseNodes && !d.advertiseRunners) || !d.hasSources {
 		return
 	}
 	d.collector.Run(ctx, d.interval)
 }
 
-func (s *Server) discoveryResponse() []map[string]any {
+func (s *Server) discoveryResponse() []discoveryResponseEntry {
 	nodes := []discoveryNode{}
 	entries := []discoveryEntry{}
 	for _, snapshot := range s.collector.Snapshots() {
 		if s.advertiseNodes {
-			nodes = append(nodes, discoveryNode{URL: strings.TrimSuffix(snapshot.URL, "/discovery"), QueriedAt: snapshot.QueriedAt})
+			u, _ := url.Parse(snapshot.URL) // A successful snapshot came from a parsed HTTP request.
+			u.RawQuery = ""
+			path := u.EscapedPath()
+			lastSlash := strings.LastIndexByte(path, '/')
+			lastSegment, _ := url.PathUnescape(path[lastSlash+1:])
+			if lastSlash >= 0 && lastSegment == "discovery" {
+				u.RawPath = path[:lastSlash]
+				u.Path, _ = url.PathUnescape(u.RawPath)
+			}
+			nodes = append(nodes, discoveryNode{URL: u.String(), QueriedAt: snapshot.QueriedAt})
 		}
 		if s.advertiseRunners {
 			entries = append(entries, snapshot.Entries...)
 		}
 	}
-	result := []map[string]any{}
+	result := []discoveryResponseEntry{}
 	if len(nodes) > 0 {
-		result = append(result, map[string]any{"nodes": nodes})
+		result = append(result, discoveryResponseEntry{Nodes: nodes})
 	}
 	for _, entry := range discovery.Merge(entries) {
-		if len(entry.Runners) == 0 {
-			continue
+		if len(entry.Runners) > 0 {
+			result = append(result, discoveryResponseEntry{discoveryEntry: &entry})
 		}
-		result = append(result, map[string]any{"address": entry.Address, "runners": entry.Runners})
 	}
 	return result
 }
 
-// discoveryRunner retains the full upstream record, including extension fields
-// and exact numeric values, while exposing the identity used by the shared codec.
+// discoveryRunner retains upstream fields and exact numeric values while exposing
+// the fields used by the shared codec.
 type discoveryRunner struct {
 	URL        string `json:"url"`
 	App        string `json:"app"`
 	ObservedAt string `json:"observed_at"`
+	OpenAPIURL string `json:"openapi_url"`
 	data       json.RawMessage
 }
 
-// Validate known fields without changing forwarded records or extensions.
-func validRunnerFields(data []byte, prefix string) bool {
-	var fields map[string]json.RawMessage
-	if jsonv2.Unmarshal(data, &fields) != nil || fields == nil {
+func validRunnerFields(fields map[string]json.RawMessage, prefix string) bool {
+	if fields == nil {
 		return false
 	}
 	for name, value := range fields {
@@ -219,6 +203,8 @@ func validRunnerFields(data []byte, prefix string) bool {
 			if value[0] != '"' || jsonv2.Unmarshal(value, &stamp) != nil {
 				return false
 			}
+		case prefix == "" && match("openapi_url"):
+			// The typed field is validated when the record is decoded.
 		case prefix == "" && (match("url") || match("app") || match("version") || match("metadata") || match("mode")) ||
 			prefix == "gpu" && (match("id") || match("name")) ||
 			prefix == "price_info" && (match("currency") || match("unit")):
@@ -247,7 +233,8 @@ func validRunnerFields(data []byte, prefix string) bool {
 				return false
 			}
 		case prefix == "" && (match("gpu") || match("price_info")):
-			if !validRunnerFields(value, key) {
+			var nested map[string]json.RawMessage
+			if jsonv2.Unmarshal(value, &nested) != nil || !validRunnerFields(nested, key) {
 				return false
 			}
 		default:
@@ -274,7 +261,8 @@ func numberObject(data []byte) bool {
 }
 
 func (r *discoveryRunner) UnmarshalJSON(data []byte) error {
-	if !validRunnerFields(data, "") {
+	var fields map[string]json.RawMessage
+	if jsonv2.Unmarshal(data, &fields) != nil || !validRunnerFields(fields, "") {
 		return errors.New("invalid discovery runner fields")
 	}
 	type identity discoveryRunner
@@ -282,8 +270,17 @@ func (r *discoveryRunner) UnmarshalJSON(data []byte) error {
 	if err := jsonv2.Unmarshal(data, &value); err != nil {
 		return err
 	}
+	if value.OpenAPIURL == "" && fields["openapi_url"] != nil {
+		delete(fields, "openapi_url")
+		data, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		value.data = data
+	} else {
+		value.data = append(json.RawMessage(nil), data...)
+	}
 	*r = discoveryRunner(value)
-	r.data = append(json.RawMessage(nil), data...)
 	return nil
 }
 
@@ -293,4 +290,10 @@ func (r discoveryRunner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
 
+func (r discoveryRunner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }
+
 type discoveryEntry = discovery.Entry[discoveryRunner]
+type discoveryResponseEntry struct {
+	*discoveryEntry
+	Nodes []discoveryNode `json:"nodes,omitempty"`
+}

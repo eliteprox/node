@@ -194,6 +194,35 @@ func TestAccountingRateCapturedBeforeAuthorization(t *testing.T) {
 	}
 }
 
+func TestSigningRejectsFeesBelowAccountingPrecision(t *testing.T) {
+	s, info := testService(t)
+	key := &failingPaymentSigner{TicketSigner: s.key}
+	s.key = key
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("authorization called for a fee below accounting precision")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer webhook.Close()
+	require.NoError(t, s.SetAuthWebhook(testURL(t, webhook.URL), nil))
+	s.events = eventSinkFunc(func(context.Context, signingEvent) error {
+		t.Fatal("rejected payment emitted an accounting event")
+		return nil
+	})
+	for _, tc := range []struct {
+		currency    string
+		units, rate int64
+	}{{"ETH", 3, 1}, {"USD", 1, 3_000_000_000_000_000_000}} {
+		t.Run(tc.currency, func(t *testing.T) {
+			require.NoError(t, s.pricePolicy.setRate(big.NewRat(tc.rate, 1), time.Time{}))
+			info.Price = wire.PriceInfo{PricePerUnit: 1, UnitsPerPrice: tc.units}
+			response := postPayment(t, s, map[string]any{"type": "fixed", "orchestrator": wire.EncodeOrchestratorInfo(info)})
+			requirePaymentFailure(t, response, http.StatusBadRequest)
+			require.Contains(t, response.Body.String(), "payment fee is below accounting precision")
+			require.Zero(t, key.calls.Load())
+		})
+	}
+}
+
 func TestRejectedPaymentsEmitNoEvent(t *testing.T) {
 	for rejection, status := range map[string]int{"invalid": 400, "price": 481, "refresh": 480, "funds": 400} {
 		t.Run(rejection, func(t *testing.T) {

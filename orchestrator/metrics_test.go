@@ -87,7 +87,8 @@ func TestPaidReadinessUsesCurrentPublication(t *testing.T) {
 	})
 	require.EqualValues(t, 1, unknown, "a healthy current observer cannot authorize a saved orphaned queue clock")
 	ticket.Sig = []byte{99, 2, 3}
-	require.ErrorIs(t, store.storeWinningTickets(t.Context(), ticket.PayerAddress, ticket.RecipientRandHash, big.NewInt(10000), []*pm.SignedTicket{ticket}, snapshot), eth.ErrObservationUnavailable)
+	funds := pm.PayerFunds{Snapshot: snapshot, Deposit: big.NewInt(10000), Reserve: new(big.Int)}
+	require.ErrorIs(t, store.storeWinningTickets(t.Context(), ticket.PayerAddress, ticket.RecipientRandHash, funds, []*pm.SignedTicket{ticket}, nil), eth.ErrObservationUnavailable)
 	count, err := store.WinningTicketCount(ticket.PayerAddress)
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "invalidated admission must roll back its ticket insert")

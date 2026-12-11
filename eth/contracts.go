@@ -240,6 +240,17 @@ func (c *Contracts) SetNonceFloor(address ethcommon.Address, floor uint64) {
 	state.next = max(state.next, floor)
 }
 
+// ResetNonceReservation makes the next Prepare for address use the pending nonce
+// the RPC reports. Only a sender that prepares one transaction at a time may call
+// it after a failed submission: a transaction the node accepted is already in its
+// pending count, and one it never received leaves no nonce gap.
+func (c *Contracts) ResetNonceReservation(address ethcommon.Address) {
+	state := c.nonceState(address)
+	state.Lock()
+	defer state.Unlock()
+	state.next = 0
+}
+
 type SignedTransaction struct {
 	Hash  ethcommon.Hash
 	Raw   []byte
@@ -352,12 +363,27 @@ func (c *Contracts) prepareAtNonce(ctx context.Context, plan TransactionPlan, ke
 // Broadcast sends these exact signed bytes once. Always retain the local hash:
 // any transport error can occur after the node has accepted the transaction.
 func (c *Contracts) Broadcast(ctx context.Context, tx SignedTransaction) error {
+	return c.broadcast(ctx, tx, nil)
+}
+
+// BroadcastWithHook runs beforeSend after local policy checks and before the RPC send.
+// The hook can retain the signed identity even if the send response is lost.
+func (c *Contracts) BroadcastWithHook(ctx context.Context, tx SignedTransaction, beforeSend func() error) error {
+	return c.broadcast(ctx, tx, beforeSend)
+}
+
+func (c *Contracts) broadcast(ctx context.Context, tx SignedTransaction, beforeSend func() error) error {
 	var signed types.Transaction
 	if err := signed.UnmarshalBinary(tx.Raw); err != nil || signed.Hash() != tx.Hash {
 		return errors.New("invalid prepared transaction")
 	}
 	if c.BeforeBroadcast != nil {
 		if err := c.BeforeBroadcast(ctx, &signed); err != nil {
+			return err
+		}
+	}
+	if beforeSend != nil {
+		if err := beforeSend(); err != nil {
 			return err
 		}
 	}

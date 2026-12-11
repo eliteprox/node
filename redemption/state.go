@@ -17,6 +17,8 @@ import (
 
 var ErrCapacity = errors.New("winning-ticket queue capacity exhausted")
 var ErrConflict = errors.New("ticket scheduling metadata conflicts with stored ticket")
+var errInvalidWinningTicket = errors.New("invalid winning ticket")
+var errInvalidTicketLifetime = errors.New("invalid ticket lifetime")
 
 type Limits struct{ Pending, PerRecipient int }
 
@@ -232,11 +234,10 @@ func (s *RedeemerDB) capacity(ctx context.Context, tx *sql.Tx, recipient common.
 	return nil
 }
 
-// Admit is the untrusted HTTP boundary. Validation also precedes deduplication:
-// another signature for the same hash can have a different winning outcome.
+// Admit validates the winning proof and checks lifetime before reserving a new slot.
 func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	if err := ValidateTicket(t); err != nil {
-		return err
+		return errors.Join(errInvalidWinningTicket, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -252,6 +253,26 @@ func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if s.snapshot == nil {
+		return eth.ErrObservationUnavailable
+	}
+	snapshot, ok := s.snapshot()
+	if !ok || snapshot.Validate() != nil {
+		return eth.ErrObservationUnavailable
+	}
+	if !snapshot.ValidTicketRound(t.CreationRound) {
+		return errInvalidTicketLifetime
+	}
+	deadline := snapshot.TicketRedemptionDeadline(t.CreationRound)
+	hash, ok := snapshot.TicketRoundHash(t.CreationRound)
+	switch {
+	case deadline == nil:
+		return eth.ErrObservationUnavailable
+	case t.ParamsExpirationBlock.Cmp(deadline) >= 0, ok && (hash == (common.Hash{}) || hash != t.CreationRoundBlockHash):
+		return errInvalidTicketLifetime
+	case !ok:
+		return eth.ErrObservationUnavailable
 	}
 	if err = s.capacity(ctx, tx, t.Recipient, 1); err != nil {
 		return err
@@ -346,8 +367,50 @@ func (s *RedeemerDB) delivery(ctx context.Context, t *pm.SignedTicket, phase str
 	return err
 }
 
-func (s *RedeemerDB) unsettledLiability(ctx context.Context, tx *sql.Tx, payer common.Address) (*big.Int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`, payer.Hex())
+// AvailableCollateral checks both funding limits against the same settlement watermark.
+func (s *RedeemerDB) AvailableCollateral(ctx context.Context, payer, recipient common.Address, funds pm.PayerFunds) (*big.Int, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var number sql.NullInt64
+	var hash sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT number,hash FROM (SELECT 1) LEFT JOIN collateral_watermark ON id=1").Scan(&number, &hash); err != nil {
+		return nil, err
+	}
+	if !coversCollateralWatermark(funds.Snapshot, number, hash) {
+		return nil, eth.ErrObservationUnavailable
+	}
+	collateral := new(big.Int).Add(funds.Deposit, funds.Reserve)
+	return availableCollateral(ctx, tx, payer, recipient, funds.Reserve, collateral)
+}
+
+func availableCollateral(ctx context.Context, tx *sql.Tx, payer, recipient common.Address, reserve, collateral *big.Int) (*big.Int, error) {
+	recipientPending, err := unsettledLiability(ctx, tx, payer, recipient)
+	if err != nil {
+		return nil, err
+	}
+	payerPending, err := unsettledLiability(ctx, tx, payer, common.Address{})
+	if err != nil {
+		return nil, err
+	}
+	recipientAvailable := recipientPending.Sub(reserve, recipientPending)
+	payerAvailable := payerPending.Sub(collateral, payerPending)
+	if recipientAvailable.Cmp(payerAvailable) < 0 {
+		return recipientAvailable, nil
+	}
+	return payerAvailable, nil
+}
+
+func unsettledLiability(ctx context.Context, tx *sql.Tx, payer, recipient common.Address) (*big.Int, error) {
+	query := `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
+	args := []any{payer.Hex()}
+	if recipient != (common.Address{}) {
+		query += " AND w.recipient=?"
+		args = append(args, recipient.Hex())
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

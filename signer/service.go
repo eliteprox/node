@@ -90,16 +90,22 @@ func (s *Service) SetDiscovery(orchestrators []*url.URL, grants ...string) error
 	}
 	urls := make([]*url.URL, 0, len(orchestrators))
 	for _, candidate := range orchestrators {
-		if err := discovery.ValidateURL(candidate); err != nil {
+		endpoint, err := discovery.StaticEndpoint(candidate)
+		if err != nil {
 			return err
 		}
-		parsed := candidate.Clone()
-		parsed.RawPath = strings.TrimRight(parsed.EscapedPath(), "/") + "/discovery"
-		parsed.Path, _ = url.PathUnescape(parsed.RawPath)
-		urls = append(urls, parsed)
+		urls = append(urls, endpoint)
 	}
 	client := policy.Client()
 	client.Timeout = 5 * time.Second
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		previous := via[len(via)-1].URL
+		if previous.RawQuery != "" && (previous.Scheme != req.URL.Scheme || previous.Host != req.URL.Host) {
+			req.Header.Del("Referer")
+		}
+		return checkRedirect(req, via)
+	}
 	s.collector.Close()
 	s.collector = &discovery.Collector[discoveredRunner]{Client: client, MaxFailures: s.collector.MaxFailures, Observe: s.metrics.Discovery}
 	if s.orchWebhook == nil {
@@ -231,6 +237,7 @@ type discoveredGPU struct {
 type discoveredRunner struct {
 	ObservedAt        string         `json:"observed_at"`
 	URL               string         `json:"url"`
+	OpenAPIURL        string         `json:"openapi_url,omitempty"`
 	App               string         `json:"app"`
 	Version           string         `json:"version,omitempty"`
 	Metadata          string         `json:"metadata,omitempty"`
@@ -251,10 +258,11 @@ func (r discoveredRunner) DiscoveryIdentity() (string, string, string) {
 	return r.URL, r.App, r.ObservedAt
 }
 
+func (r discoveredRunner) DiscoveryOpenAPIURL() string { return r.OpenAPIURL }
+
 type discoveredOrchestrator struct {
-	Address  string             `json:"address"`
-	Runners  []discoveredRunner `json:"runners"`
-	LastSeen time.Time          `json:"last_seen"`
+	discovery.Entry[discoveredRunner]
+	LastSeen time.Time `json:"last_seen"`
 }
 
 func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
@@ -269,8 +277,20 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		signerError(w, http.StatusServiceUnavailable, "orchestrator discovery unavailable")
 		return
 	}
-	appFilter := r.URL.Query()["app"]
-	gpuFilter := r.URL.Query()["gpu"]
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	appFilter := query["app"]
+	gpuFilter := query["gpu"]
+	orchestratorFilter, filterByOrchestrator := query["orchestrator"]
+	if queryErr != nil && !filterByOrchestrator {
+		// ParseQuery drops malformed values, so recover whether the filter was supplied.
+		for part := range strings.SplitSeq(r.URL.RawQuery, "&") {
+			key, _, _ := strings.Cut(part, "=")
+			if key, err := url.QueryUnescape(key); err == nil && key == "orchestrator" {
+				filterByOrchestrator = true
+				break
+			}
+		}
+	}
 	inventories := []discovery.Entry[discoveredRunner]{}
 	observations := map[string]time.Time{}
 	for _, snapshot := range snapshots {
@@ -283,6 +303,11 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]discoveredOrchestrator, 0)
 	for _, entry := range discovery.Merge(inventories) {
+		if filterByOrchestrator && !slices.ContainsFunc(orchestratorFilter, func(address string) bool {
+			return entry.Orchestrator != "" && strings.EqualFold(entry.Orchestrator, address)
+		}) {
+			continue
+		}
 		filtered := make([]discoveredRunner, 0, len(entry.Runners))
 		for _, runner := range entry.Runners {
 			if len(appFilter) > 0 && !slices.Contains(appFilter, runner.App) {
@@ -298,7 +323,8 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 			filtered = append(filtered, runner)
 		}
 		if len(filtered) > 0 {
-			result = append(result, discoveredOrchestrator{Address: entry.Address, Runners: filtered, LastSeen: observations[entry.Address]})
+			entry.Runners = filtered
+			result = append(result, discoveredOrchestrator{Entry: entry, LastSeen: observations[entry.Address]})
 		}
 	}
 
@@ -504,6 +530,10 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	if accountingRate != nil && accountingRate.Sign() > 0 {
 		value := new(big.Rat).Quo(draft.Usage.Fee, accountingRate).FloatString(18)
 		draft.State.FeeUSD = new(strings.TrimSuffix(strings.TrimRight(value, "0"), "."))
+	}
+	if draft.State.FeeWei == "0" || (draft.State.FeeUSD != nil && *draft.State.FeeUSD == "0") {
+		signerError(w, http.StatusBadRequest, "payment fee is below accounting precision")
+		return
 	}
 	if err := s.authorizePayment(r, req, info.Price, info.TokenPrice, &draft.State); err != nil {
 		outcome = paymentOutcome(err)

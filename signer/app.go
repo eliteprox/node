@@ -56,7 +56,7 @@ type Params struct {
 	Controller                  ethcommon.Address    `name:"controller-address" optional:"true" descr:"Livepeer Controller address"`
 	KeystoreFile                string               `basepath:"source" optional:"true" descr:"Encrypted geth account JSON file; otherwise discover in keystore/"`
 	KeystorePassword            *string              `secret:"true" required:"true" descr:"Keystore decryption password"`
-	KeystorePasswordFile        string               `basepath:"source" secretfor:"KeystorePassword" descr:"Owner-only file containing the exact keystore password bytes"`
+	KeystorePasswordFile        string               `basepath:"source" secretfor:"KeystorePassword,trim" descr:"Owner-only keystore password file"`
 	Orchestrators               []boa.Text[*url.URL] `name:"orchestrators" optional:"true"`
 	DiscoveryRefreshInterval    time.Duration        `default:"5m" descr:"Discovery inventory refresh interval"`
 	DiscoveryMaxFailedRefreshes int                  `default:"6" min:"0" descr:"Consecutive failed discovery refreshes before eviction"`
@@ -147,8 +147,8 @@ func (p Params) Validate() error {
 		return errors.New("--eth-usd-feed requires positive --eth-usd-max-age")
 	}
 	for _, endpoint := range p.discoveryURLs() {
-		if err := discovery.ValidateURL(endpoint); err != nil {
-			return errors.New("--orchestrators must contain absolute HTTP or HTTPS URLs without credentials, query or fragment")
+		if err := discovery.ValidateEndpointURL(endpoint); err != nil {
+			return fmt.Errorf("invalid --orchestrators entry: %w", err)
 		}
 	}
 	if _, err := destination.New("signer-discovery", p.DiscoveryGrants); err != nil {

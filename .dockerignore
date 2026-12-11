@@ -16,6 +16,7 @@
 !orchestrator/
 !pm/
 !redeemer/
+!rewardcaller/
 !redemption/
 !signer/
 !trickle/

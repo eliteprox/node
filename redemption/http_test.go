@@ -25,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/livepeer/node/destination"
+	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/pm"
 	"github.com/stretchr/testify/require"
 )
@@ -57,10 +58,20 @@ func boundStore(t *testing.T, role, target string, limits Limits) (*RedeemerDB, 
 	return s, b
 }
 
+func useAdmissionSnapshot(s *RedeemerDB) {
+	snapshot := eth.ChainSnapshot{Block: big.NewInt(100), Round: big.NewInt(1), RoundHash: common.HexToHash("0x1"),
+		CurrentRound: big.NewInt(1), CurrentRoundStartBlock: big.NewInt(0), RoundLength: big.NewInt(110), TicketValidityPeriod: big.NewInt(3)}
+	s.Configure(nil, nil, func() (eth.ChainSnapshot, bool) { return snapshot, true })
+}
+
 func TestHTTPAdmissionIdentityCapacityAndScope(t *testing.T) {
 	s, b := boundStore(t, "redeemer", "chain", Limits{Pending: 2, PerRecipient: 1})
+	useAdmissionSnapshot(s)
 	calls := 0
 	handler := HandlerWithAuthorization(s, func(http.ResponseWriter, *http.Request, *TicketJSON) bool { calls++; return true })
+	feeEstimate := httptest.NewRecorder()
+	handler.ServeHTTP(feeEstimate, httptest.NewRequest(http.MethodGet, "/fee-estimate", nil))
+	require.Equal(t, http.StatusNotFound, feeEstimate.Code)
 	submit := func(req TicketRequest) *httptest.ResponseRecorder {
 		raw, err := json.Marshal(req)
 		require.NoError(t, err)
@@ -109,6 +120,66 @@ func TestHTTPAdmissionIdentityCapacityAndScope(t *testing.T) {
 	require.Equal(t, 7, calls, "every submission, including duplicates and invalid tickets, is authorized")
 }
 
+func TestHTTPAdmissionChecksLifetimeBeforeAllocatingCapacity(t *testing.T) {
+	s, b := boundStore(t, "redeemer", "chain", Limits{Pending: 2, PerRecipient: 2})
+	handler := Handler(s)
+	ticket, key := winningTicket(t, 1)
+	submit := func() int {
+		t.Helper()
+		raw, err := json.Marshal(TicketRequest{b.ChainID, b.Controller, ticketJSON(ticket)})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/tickets", bytes.NewReader(raw)))
+		return w.Code
+	}
+	require.Equal(t, http.StatusServiceUnavailable, submit())
+	useAdmissionSnapshot(s)
+	ticket.CreationRound = 2
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusBadRequest, submit())
+	ticket.CreationRound = 1
+	ticket.ParamsExpirationBlock = big.NewInt(330)
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusBadRequest, submit())
+	ticket.ParamsExpirationBlock = big.NewInt(10)
+	f := newRecoveryRPC(t)
+	f.Round, f.UnavailableRoundHash = 2, 1
+	chain := f.Chain(t)
+	f.Block, f.BlockTime = 10, 1 // The fixture's canonical block ten has timestamp zero.
+	_, err := chain.RedemptionAdmissionSnapshot(t.Context(), eth.ChainSnapshot{})
+	require.ErrorIs(t, err, eth.ErrObservationUnavailable)
+	f.Mu.Lock()
+	f.Block, f.BlockTime, f.WaitForRoundHash = 100, 0, true
+	f.Mu.Unlock()
+	snapshotCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	snapshot, err := chain.RedemptionAdmissionSnapshot(snapshotCtx, eth.ChainSnapshot{})
+	require.NoError(t, err)
+	s.Configure(nil, nil, func() (eth.ChainSnapshot, bool) { return snapshot, true })
+	require.Equal(t, http.StatusServiceUnavailable, submit(), "the previous round hash is required")
+	ticket.CreationRound = 2
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusAccepted, submit(), "the current round is available even if a prior lookup stalls")
+	f.Mu.Lock()
+	f.UnavailableRoundHash = 0
+	f.Mu.Unlock()
+	observed := snapshot.ObservedAt()
+	snapshot, err = chain.RedemptionAdmissionSnapshot(t.Context(), snapshot)
+	require.NoError(t, err)
+	require.Equal(t, observed, snapshot.ObservedAt(), "recovering a missing hash does not refresh snapshot age")
+	ticket.CreationRound, ticket.CreationRoundBlockHash = 1, common.HexToHash("0x2")
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusBadRequest, submit(), "a previous-round ticket must match the canonical hash")
+	count, err := s.WinningTicketCount(ticket.PayerAddress)
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "only the accepted current-round ticket reserved capacity")
+	ticket.CreationRoundBlockHash = common.HexToHash("0x1")
+	signTicket(t, ticket, key)
+	require.Equal(t, http.StatusAccepted, submit(), "a mature ticket can still be redeemed")
+	s.Configure(nil, nil, nil)
+	require.Equal(t, http.StatusAccepted, submit(), "a durable duplicate needs no new queue slot")
+}
+
 func TestHTTPAuthorizationConcurrency(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -145,6 +216,7 @@ func TestHTTPAuthorizationConcurrency(t *testing.T) {
 func TestHTTPDestinationAuthorizationAndAdmissionBudgets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, b := boundStore(t, "redeemer", "chain", DefaultLimits)
+		useAdmissionSnapshot(s)
 		s.db.SetMaxOpenConns(1)
 		conn, err := s.db.Conn(t.Context())
 		require.NoError(t, err)
@@ -237,6 +309,7 @@ func TestRemoteDeliveryLostAcknowledgmentAndKeylessSettlement(t *testing.T) {
 			f := newRecoveryRPC(t)
 			chain := f.Chain(t)
 			serverStore, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
+			useAdmissionSnapshot(serverStore)
 			first := true
 			handler := Handler(serverStore)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +335,7 @@ func TestRemoteDeliveryLostAcknowledgmentAndKeylessSettlement(t *testing.T) {
 			require.NoError(t, err)
 			defer remote.Close()
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			worker, err := NewWorker(s, chain, remote)
 			require.NoError(t, err)
 			require.NotEmpty(t, worker.Process(t.Context()))

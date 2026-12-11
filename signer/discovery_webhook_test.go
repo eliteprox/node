@@ -20,6 +20,7 @@ import (
 )
 
 func TestOrchestratorWebhookDiscovery(t *testing.T) {
+	const query = "orchestrator=0x1111111111111111111111111111111111111111&tag=a%2Fb&tag=c+d"
 	var webhookCalls, runnerCalls, staticCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := "http://" + r.Host
@@ -31,13 +32,13 @@ func TestOrchestratorWebhookDiscovery(t *testing.T) {
 			require.Equal(t, "Bearer configured", r.Header.Get("Authorization"))
 			require.Equal(t, []string{"one", "two"}, r.Header.Values("X-Webhook"))
 			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, `[{"address":%q,"score":"ignored"},{"address":"http://%%private-token"},{"address":"file:///bad"}]`, base+"/orch%2Fdeployment/catalog")
+			_, _ = fmt.Fprintf(w, `[{"address":%q,"score":"ignored"},{"address":"http://%%private-token"},{"address":"file:///bad"},{"address":%q}]`, base+"/orch%2Fdeployment/catalog?"+query, base+"/bare?")
 		case "/orch/deployment/catalog":
 			require.Equal(t, "/orch%2Fdeployment/catalog", r.URL.EscapedPath())
 			calls := runnerCalls.Add(1)
 			require.Empty(t, r.Header.Get("Authorization"))
 			require.Empty(t, r.Header.Get("X-Webhook"))
-			require.Empty(t, r.URL.RawQuery, "fetch complete inventories before filtering")
+			require.Equal(t, query, r.URL.RawQuery, "client filters must not alter the inventory URL")
 			_, _ = fmt.Fprintf(w, `[{"address":%q,"score":{"ignored":true},"runners":[{"url":%q,"observed_at":"2026-01-01T00:00:00Z","app":"example","gpu":{"name":" H100 "},"capacity_used":%d},{"url":%q,"observed_at":"2026-01-01T00:00:00Z","app":"other"}]}]`, base, base+"/app", calls, base+"/other")
 		default:
 			staticCalls.Add(1)
@@ -65,6 +66,8 @@ func TestOrchestratorWebhookDiscovery(t *testing.T) {
 	}
 	require.Equal(t, int32(1), webhookCalls.Load())
 	require.Equal(t, int32(1), runnerCalls.Load())
+	s.collector.Refresh(t.Context(), false)
+	require.Equal(t, int32(2), runnerCalls.Load())
 	require.Zero(t, staticCalls.Load())
 }
 

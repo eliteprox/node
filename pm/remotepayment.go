@@ -12,6 +12,11 @@ type TicketSigner interface {
 	SignMessage([]byte) ([]byte, error)
 }
 
+const (
+	MaxTicketBatchSize        = 100
+	InitialLivePaymentSeconds = 10
+)
+
 // RemoteBatchSize retains the legacy minimum-credit floor of one ticket EV.
 // The fee is still debited from the balance after the tickets are created.
 // Adapted from Yondon Fu's go-livepeer/server/segment_rpc.go newBalanceUpdate
@@ -36,7 +41,7 @@ func RemoteBatchSize(params TicketParams, fee, balance *big.Rat) (int, error) {
 	}
 	countRat := new(big.Rat).Quo(shortfall, ev)
 	count, _ := new(big.Int).Divide(countRat.Num(), countRat.Denom(), nil, big.Ceil)
-	if !count.IsInt64() || count.Int64() > 100 {
+	if !count.IsInt64() || count.Int64() > MaxTicketBatchSize {
 		return 0, errors.New("ticket batch exceeds 100")
 	}
 	return int(count.Int64()), nil

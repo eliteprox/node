@@ -46,7 +46,7 @@ func TestChainBinaryQuietExecution(t *testing.T) {
 	keyJSON, err := keystore.EncryptKey(&keystore.Key{Id: uuid.New(), Address: keyAddress, PrivateKey: key}, password, keystore.LightScryptN, keystore.LightScryptP)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(keyFile, keyJSON, 0600))
-	require.NoError(t, os.WriteFile(passwordPath, []byte(password), 0600))
+	require.NoError(t, os.WriteFile(passwordPath, []byte(password+"\n"), 0600))
 	for _, tc := range []struct {
 		name        string
 		flags       []string

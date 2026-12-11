@@ -40,6 +40,7 @@ type ChainState struct {
 	ChainID                                    uint64
 	Hash, Parent, RoundHash                    common.Hash
 	Round, CurrentRound                        uint64
+	RoundStartBlock, RoundLength               uint64
 	Payer, Recipient                           common.Address
 	Activation, Deactivation                   uint64
 	OmitL1, OmitTimestamp                      bool
@@ -71,6 +72,7 @@ func NewChainRPC(t testing.TB) *ChainRPC {
 	t.Helper()
 	c := &ChainRPC{Controller: common.HexToAddress("0xc001"), stats: ChainRPCStats{Calls: map[string]int{}}}
 	c.state = ChainState{Number: 0x100000, L1Block: 50, Timestamp: uint64(time.Now().Unix()), Hash: common.HexToHash("0xabcd"), RoundHash: common.HexToHash("0x1234"), Round: 5, CurrentRound: 5, Deactivation: ^uint64(0)}
+	c.state.RoundLength = 1 << 32
 	c.state.Deposit, c.state.Reserve, c.state.Claimable = 1e18, 1e18, 1e18
 	c.state.GasBalance = 1
 	word := func(value string) string { return strings.Repeat("0", 64-len(value)) + value }
@@ -85,6 +87,8 @@ func NewChainRPC(t testing.TB) *ChainRPC {
 	for signature, name := range map[string]string{
 		"getContract(bytes32)": "Controller.getContract", "lastInitializedRound()": "RoundsManager.lastInitializedRound",
 		"currentRound()":             "RoundsManager.currentRound",
+		"currentRoundStartBlock()":   "RoundsManager.currentRoundStartBlock",
+		"roundLength()":              "RoundsManager.roundLength",
 		"blockHashForRound(uint256)": "RoundsManager.blockHashForRound", "isActiveTranscoder(address)": "BondingManager.isActiveTranscoder",
 		"getSenderInfo(address)": "TicketBroker.getSenderInfo", "claimableReserve(address,address)": "TicketBroker.claimableReserve",
 		"ticketValidityPeriod()":             "TicketBroker.ticketValidityPeriod",
@@ -114,6 +118,10 @@ func NewChainRPC(t testing.TB) *ChainRPC {
 			result = "0x" + word("3")
 		case "RoundsManager.currentRound":
 			result = "0x" + word(quantity(state.CurrentRound)[2:])
+		case "RoundsManager.currentRoundStartBlock":
+			result = "0x" + word(quantity(state.RoundStartBlock)[2:])
+		case "RoundsManager.roundLength":
+			result = "0x" + word(quantity(state.RoundLength)[2:])
 		case "RoundsManager.blockHashForRound":
 			result = state.RoundHash.Hex()
 			if call.Input[10:] != word(quantity(state.Round)[2:]) {

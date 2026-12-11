@@ -21,10 +21,15 @@ func TestDiscoveryPollingStartupAndCache(t *testing.T) {
 	for name, body := range map[string]string{"empty": "[]", "populated": `[{"address":"https://orch.example","runners":[{"url":"https://runner.example","app":"test","observed_at":"1999-01-01T00:00:00Z"}]}]`} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				source, request := "https://source.example/deployment/", "/deployment/discovery"
+				if name == "populated" {
+					request = "/deployment%2Fone/catalog/?orchestrator=0x1111111111111111111111111111111111111111&tag=a%2Fb&tag=c+d"
+					source = "https://source.example" + request
+				}
 				s := newService(nil)
 				defer s.Close()
 				require.NoError(t, s.SetDiscoveryPolling(time.Minute, 5))
-				require.NoError(t, s.SetDiscovery([]*url.URL{testURL(t, "https://source.example")}))
+				require.NoError(t, s.SetDiscovery([]*url.URL{testURL(t, source)}))
 				var calls, cancellations, status atomic.Int32
 				status.Store(500)
 				var gate atomic.Pointer[chan struct{}]
@@ -32,7 +37,7 @@ func TestDiscoveryPollingStartupAndCache(t *testing.T) {
 				gate.Store(&initial)
 				s.collector.Client.Transport = webhookTransport(func(r *http.Request) (*http.Response, error) {
 					calls.Add(1)
-					require.Empty(t, r.URL.RawQuery)
+					require.Equal(t, request, r.URL.RequestURI())
 					if waiting := gate.Load(); waiting != nil {
 						select {
 						case <-*waiting:

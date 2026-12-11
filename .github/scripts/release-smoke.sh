@@ -28,7 +28,7 @@ export PATH=/tmp/install/bin:/usr/bin:/bin
 unset GOROOT GOPATH GOTOOLCHAIN GOENV GOWORK GOFLAGS
 
 test "$(livepeer version)" = "livepeer $version ($commit)"
-for component in orchestrator signer chain discovery redeemer; do
+for component in orchestrator signer chain discovery redeemer reward-caller; do
   "livepeer-$component" --version | grep -F "livepeer $version ($commit)"
   livepeer "$component" --version | grep -F "livepeer $version ($commit)"
   "livepeer-$component" --help > direct-help

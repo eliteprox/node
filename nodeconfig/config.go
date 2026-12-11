@@ -61,7 +61,7 @@ func defaultDataDir(network, component string) (string, error) {
 // Command applies shared source and discovery policy using Boa's merge pipeline.
 // Parameters must embed Settings or PersistentSettings.
 func Command[P any](component, network string, cmd boa.Cmd[P], config *string) boa.Cmd[P] {
-	cmd.ParamEnrich = boa.ParamEnricherCombine(boa.ParamEnricherDefault, boa.ParamEnricherEnv, boa.ParamEnricherEnvPrefix("LIVEPEER_"+strings.ToUpper(component)),
+	cmd.ParamEnrich = boa.ParamEnricherCombine(boa.ParamEnricherDefault, boa.ParamEnricherEnv, boa.ParamEnricherEnvPrefix("LIVEPEER_"+strings.ReplaceAll(strings.ToUpper(component), "-", "_")),
 		func(_ []boa.Parameter, param boa.Parameter, name string) error {
 			if param.IsBaseDir() {
 				if dir, err := defaultDataDir(network, component); err == nil {
