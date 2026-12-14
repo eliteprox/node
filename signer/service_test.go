@@ -142,9 +142,13 @@ func captureSignerLogs(t *testing.T) *bytes.Buffer {
 
 func TestFixedPaymentAndSignedStateContinuation(t *testing.T) {
 	s, info := testService(t)
+	logs := captureSignerLogs(t)
 	request := map[string]any{"orchestrator": base64.StdEncoding.EncodeToString(wire.EncodeOrchestratorInfo(info)), "type": "fixed", "ManifestID": "manifest-1"}
 	w := postPayment(t, s, request)
 	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, logs.String(), "signer signed payment")
+	require.Contains(t, logs.String(), `"manifest_id":"manifest-1"`)
+	require.Contains(t, logs.String(), `"num_tickets":1`)
 	var first paymentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
 	require.Contains(t, string(first.State.State), `"SenderNonce":1`)
