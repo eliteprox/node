@@ -548,5 +548,6 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(response)
 	outcome = "success"
+	slog.With("component", "signer", "event", "sign_payment", "operation", "sign_payment").InfoContext(r.Context(), "signer signed payment", "outcome", "success", "type", req.Type, "app", req.App, "manifest_id", req.ManifestID, "session_id", draft.State.StateID, "orchestrator", info.Transcoder, "num_tickets", draft.Usage.NumTickets, "fee_wei", draft.State.FeeWei, "fee_usd", draft.State.FeeUSD, "sequence_number", draft.State.SequenceNumber, "elapsed_ms", time.Since(start).Milliseconds())
 	s.metrics.Add("signer_tickets_total", float64(draft.Usage.NumTickets), observability.Labels{"type": req.Type})
 }
