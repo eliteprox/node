@@ -149,6 +149,10 @@ func TestFixedPaymentAndSignedStateContinuation(t *testing.T) {
 	require.Contains(t, logs.String(), "signer signed payment")
 	require.Contains(t, logs.String(), `"manifest_id":"manifest-1"`)
 	require.Contains(t, logs.String(), `"num_tickets":1`)
+	// fee_usd is the decimal fee, not a pointer address; the test rate is 1:1
+	// so the fixed fee of 10 wei is 10 USD.
+	require.Contains(t, logs.String(), `"fee_usd":"10"`)
+	require.NotRegexp(t, `"fee_usd":"0x`, logs.String())
 	var first paymentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
 	require.Contains(t, string(first.State.State), `"SenderNonce":1`)
