@@ -91,6 +91,14 @@ func (s TicketSizing) ticketTerms(faceLimit, available *big.Int, price int64, un
 		meteredEV = new(big.Rat).Mul(fee, big.NewRat(s.MeteredTicketSeconds, 1))
 		fee.Mul(fee, big.NewRat(pm.InitialLivePaymentSeconds, 1))
 	}
+	if unit == "tokens" {
+		// A tokens session advertises price 1 and is billed for input and output
+		// tokens after generation, so no quote bounds its fee. Its tickets target
+		// the per-ticket EV ceiling, as metered tickets target their cadence, and
+		// the payer carries any credit a batch leaves over.
+		fee = new(big.Rat).Set(s.MaxTicketEV)
+		meteredEV = new(big.Rat).Set(s.MaxTicketEV)
+	}
 	// At or above the available collateral, a full batch cannot cover the
 	// fee with odds below 1. A partial batch would need odds at least k/n
 	// for k backed wins, which exceeds the overflow limit for every batch size.

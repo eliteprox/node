@@ -225,3 +225,31 @@ func TestQuoteSearchRoundsWithinCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenSessionTicketsTargetTicketEVCeiling(t *testing.T) {
+	policy := pm.DefaultPayerPolicy()
+	sizing := TicketSizing{PayerPolicy: policy, MeteredTicketSeconds: 3, MinFaceValue: arbitrumRedemptionFeeWei + 1}
+	baseline := big.NewInt(2_400_000_000_000_000)
+	// A 0.29 ETH reserve split across 100 orchestrators.
+	available := big.NewInt(2_899_915_700_000_000)
+	// Token sessions advertise price 1; the quote must not shrink to a 1 wei EV ticket.
+	face, odds, err := sizing.ticketTerms(baseline, available, 1, "tokens")
+	require.NoError(t, err)
+	ev := new(big.Rat).SetFrac(new(big.Int).Mul(face, odds), maxWinProb)
+	require.LessOrEqual(t, ev.Cmp(policy.MaxTicketEV), 0)
+	require.GreaterOrEqual(t, ev.Cmp(new(big.Rat).Mul(policy.MaxTicketEV, big.NewRat(999, 1000))), 0)
+	// The signer counts tickets from actual tokens, so any payment up to the
+	// batch EV limit must also pass the reserve check made on receipt.
+	for _, tt := range []struct {
+		fee   int64
+		count int
+	}{{226_100_460_848, 1}, {7_300_000_000_000, 3}, {policy.MaxBatchEV.Num().Int64(), 7}} {
+		count, err := pm.RemoteBatchSize(pm.TicketParams{FaceValue: face, WinProb: odds}, big.NewRat(tt.fee, 1), new(big.Rat))
+		require.NoError(t, err)
+		require.Equal(t, tt.count, count)
+		require.True(t, pm.BatchRiskAllowed(count, pm.CoveredWins(count, face, available), odds))
+	}
+	// A face value below the redemption estimate is refused rather than quoted.
+	_, _, err = sizing.ticketTerms(big.NewInt(10_000_000_000_000), available, 1, "tokens")
+	require.ErrorIs(t, err, errQuoteUnpayable)
+}

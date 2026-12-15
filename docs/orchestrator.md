@@ -192,7 +192,8 @@ expected value at the preferred face value. The search is bounded, so unusually
 narrow fractional expected value limits can leave a quote unpayable. Metered
 tickets target `MeteredTicketSeconds` seconds of quoted usage (default 3), with
 odds reduced when needed to fit the collateral limits. The signer bills elapsed
-time and carries forward credit. Set `MaxTicketEV` and `MaxBatchEV` to match the
+time and carries forward credit. Token sessions have no fee until generation, so
+their tickets target `MaxTicketEV`. Set `MaxTicketEV` and `MaxBatchEV` to match the
 signer's limits, in wei. Their defaults are `3000000000000` and
 `20000000000000`. Node accepts legacy `TicketWinProb` configuration. Ticket odds
 are calculated from expected value and face value.
