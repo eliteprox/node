@@ -17,7 +17,7 @@ func TestBoundQueueMetricStates(t *testing.T) {
 		t.Run(tc.phase, func(t *testing.T) {
 			s, _ := boundStore(t, "orchestrator", "http://redeemer.example", DefaultLimits)
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			s.snapshot = func() (eth.ChainSnapshot, bool) {
 				return eth.ChainSnapshot{Block: big.NewInt(100), Round: big.NewInt(1), CurrentRound: big.NewInt(1), TicketValidityPeriod: big.NewInt(3)}, true
 			}

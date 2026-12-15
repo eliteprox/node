@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -348,6 +349,139 @@ func TestPayerColdReadsBoundDistinctCancellation(t *testing.T) {
 	o.mu.RUnlock()
 }
 
+type payerAdmissionContext struct {
+	context.Context
+	waiting chan<- struct{}
+}
+
+func (c payerAdmissionContext) Deadline() (time.Time, bool) {
+	// The slot-wait context checks its parent's deadline when created.
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Deadline()
+}
+
+func TestSignerWaitsForPayerReadSlot(t *testing.T) {
+	for _, action := range []string{"shared", "canceled", "deadline", "contended", "invalidated"} {
+		t.Run(action, func(t *testing.T) {
+			f, base, _ := newTestObserver(t)
+			o := NewSignerPaymentObserver(base.chain, true)
+			if action == "canceled" || action == "invalidated" {
+				// These cases must return before the admission timeout.
+				o.payerReadWait = time.Minute
+			}
+			o.lifecycle, o.now = base.lifecycle, base.now
+			require.NoError(t, o.refresh(t.Context()))
+			g := gatePayerReads(o)
+			release := sync.OnceFunc(func() { close(g.release) })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer func() { cancel(); release(); o.payerReads.Wait() }()
+			payer := common.HexToAddress("0xffff")
+			results := make(chan error, 8)
+			lookup := func(ctx context.Context, recipient common.Address) {
+				go func() {
+					_, err := o.senderInfo(ctx, payer, recipient)
+					results <- err
+				}()
+			}
+			initial, cancelInitial := context.WithCancel(ctx)
+			defer cancelInitial()
+			for n := range 8 {
+				lookup(initial, common.BigToAddress(big.NewInt(int64(n+1))))
+			}
+			for range 8 {
+				select {
+				case <-g.entered:
+				case <-time.After(time.Second):
+					t.Fatal("expected eight active signer reads")
+				}
+			}
+			cancelInitial()
+			for range 8 {
+				require.ErrorIs(t, <-results, context.Canceled)
+			}
+			before := f.Stats().Calls["TicketBroker.getSenderInfo"]
+			slotSignal := func() chan struct{} {
+				o.mu.RLock()
+				defer o.mu.RUnlock()
+				return o.payerSlotReleased
+			}
+			waiting := make(chan struct{}, 2)
+			waiter := payerAdmissionContext{ctx, waiting}
+			recipient := common.HexToAddress("0x99")
+			start := time.Now()
+			lookup(waiter, recipient)
+			waiters := 1
+			switch action {
+			case "shared":
+				lookup(waiter, recipient)
+				waiters++
+			case "contended":
+				lookup(waiter, common.HexToAddress("0x98"))
+				waiters++
+			}
+			for range waiters {
+				select {
+				case <-waiting:
+				case <-time.After(time.Second):
+					t.Fatal("caller did not start waiting for admission")
+				}
+			}
+			require.Equal(t, 8, o.Status().PayerEntries, "waiting must not add a cache entry")
+			testDeadline := start.Add(3 * time.Second)
+			switch action {
+			case "shared":
+				g.release <- struct{}{} // One canceled RPC exits. The other seven still own their slots.
+				require.Eventually(t, func() bool {
+					o.mu.RLock()
+					defer o.mu.RUnlock()
+					entry := o.payers[payerKey{payer, recipient}]
+					return entry != nil && entry.job != nil && entry.job.waiters == 2
+				}, time.Second, time.Millisecond)
+				release()
+				require.NoError(t, <-results)
+				require.NoError(t, <-results)
+				require.Equal(t, before+1, f.Stats().Calls["TicketBroker.getSenderInfo"])
+				return
+			case "canceled":
+				cancel()
+			case "contended":
+				firstSignal := slotSignal()
+				time.Sleep(time.Until(start.Add(600 * time.Millisecond)))
+				g.release <- struct{}{}
+				require.Eventually(t, func() bool {
+					signal := slotSignal()
+					return signal != nil && signal != firstSignal
+				}, 350*time.Millisecond, time.Millisecond)
+				testDeadline = start.Add(1400 * time.Millisecond)
+			case "invalidated":
+				o.invalidate()
+				g.release <- struct{}{}
+			}
+			select {
+			case err := <-results:
+				require.ErrorIs(t, err, ErrObservationUnavailable)
+			case <-time.After(time.Until(testDeadline)):
+				t.Fatal("slot waiter did not return")
+			}
+			if action == "contended" {
+				require.GreaterOrEqual(t, time.Since(start), time.Second)
+				require.Equal(t, 9, o.Status().PayerEntries, "only one waiter received the slot")
+				release()
+				require.NoError(t, <-results)
+				return
+			}
+			if action == "deadline" {
+				require.GreaterOrEqual(t, time.Since(start), time.Second)
+			}
+			require.Equal(t, 8, o.Status().PayerEntries, "a failed waiter must not add a cache entry")
+			require.Equal(t, before, f.Stats().Calls["TicketBroker.getSenderInfo"])
+		})
+	}
+}
+
 func TestPayerColdReadSharedWaiters(t *testing.T) {
 	_, o, _ := newTestObserver(t)
 	require.NoError(t, o.refresh(t.Context()))
@@ -640,7 +774,9 @@ func TestPayerHistoryCostAndFreshness(t *testing.T) {
 					headers++
 				} // Existing retained-anchor availability check.
 				require.Equal(t, headers, stats.Calls["eth_getBlockByNumber"])
-				require.Equal(t, headers+logs+8, stats.RoundTrips)
+				require.Equal(t, 1, stats.Calls["RoundsManager.currentRoundStartBlock"])
+				require.Equal(t, 1, stats.Calls["RoundsManager.roundLength"])
+				require.Equal(t, headers+logs+10, stats.RoundTrips)
 				require.Equal(t, time.Duration(stats.RoundTrips)*110*time.Millisecond, now.Sub(started))
 				before := f.Stats()
 				funds, err := o.senderInfo(t.Context(), payer, o.recipient)

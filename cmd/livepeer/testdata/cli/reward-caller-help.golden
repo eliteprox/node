@@ -1,0 +1,28 @@
+Standalone delegated reward caller
+
+Usage:
+  livepeer-reward-caller [flags]
+
+Flags:
+  -c, --config string                    Configuration file; empty disables discovery (env: LIVEPEER_REWARD_CALLER_CONFIG) (default "config.toml")
+  -n, --network string                   Network name (custom networks require explicit chain settings) (env: LIVEPEER_REWARD_CALLER_NETWORK) (default "arbitrum-one-mainnet")
+  -d, --data-dir string                  Component data directory; defaults to ~/.lpData/<network>/<component> (env: LIVEPEER_REWARD_CALLER_DATA_DIR) (default "$HOME/.lpData/arbitrum-one-mainnet/reward-caller")
+  -m, --metrics-listen string            Metrics and probe listener (env: LIVEPEER_REWARD_CALLER_METRICS_LISTEN) (default "127.0.0.1:8943")
+  -a, --account string                   Dedicated reward caller wallet; must not be an orchestrator or hold bonded stake (env: LIVEPEER_REWARD_CALLER_ACCOUNT)
+  -o, --orchestrators strings            Orchestrator addresses that authorized this wallet as their reward caller (env: LIVEPEER_REWARD_CALLER_ORCHESTRATORS)
+  -k, --keystore-file string             Encrypted geth reward caller account JSON file (env: LIVEPEER_REWARD_CALLER_KEYSTORE_FILE)
+      --keystore-password-file string    Owner-only file containing exact password bytes (env: LIVEPEER_REWARD_CALLER_KEYSTORE_PASSWORD_FILE)
+      --rpc-url-file string               (env: LIVEPEER_REWARD_CALLER_RPC_URL_FILE)
+      --chain-id uint                     (env: LIVEPEER_REWARD_CALLER_CHAIN_ID)
+      --controller-address string         (env: LIVEPEER_REWARD_CALLER_CONTROLLER_ADDRESS)
+  -p, --poll-interval duration           Interval between reward checks (env: LIVEPEER_REWARD_CALLER_POLL_INTERVAL) (default 1m0s)
+      --reward-tx-timeout duration       Transaction inclusion timeout (env: LIVEPEER_REWARD_CALLER_REWARD_TX_TIMEOUT) (default 5m0s)
+      --reward-max-tx-replacements int   Maximum fee replacements per transaction (env: LIVEPEER_REWARD_CALLER_REWARD_MAX_TX_REPLACEMENTS) (default 1)
+      --reward-max-fee-per-gas string    Optional maximum fee in wei per gas (env: LIVEPEER_REWARD_CALLER_REWARD_MAX_FEE_PER_GAS)
+      --print-config[=true|false]        Print audited redacted TOML configuration
+  -h, --help[=true|false]                help for livepeer-reward-caller
+  -v, --version[=true|false]             version for livepeer-reward-caller
+
+Environment Variables:
+  LIVEPEER_REWARD_CALLER_KEYSTORE_PASSWORD  Keystore decryption password
+  LIVEPEER_REWARD_CALLER_RPC_URL

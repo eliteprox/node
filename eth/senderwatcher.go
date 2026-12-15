@@ -20,7 +20,7 @@ import (
 )
 
 const payerEntries = 1024
-const payerReadLimit = 4 // No distinct-key queue; cancelled jobs retain their slot until exit.
+const payerReadLimit = 4
 const payerIdle = 10 * time.Minute
 const maxPayerGap = 128
 
@@ -50,56 +50,80 @@ func (i SenderInfo) clone() SenderInfo {
 }
 
 func (o *PaymentObserver) senderInfo(ctx context.Context, payer, recipient common.Address) (SenderInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return SenderInfo{}, err
-	}
-	o.mu.Lock()
-	if err := o.validate(o.current); err != nil {
-		o.mu.Unlock()
-		return SenderInfo{}, err
-	}
-	key, now := payerKey{payer, recipient}, o.now()
-	entry := o.payers[key]
-	if entry == nil {
-		if o.activeReads >= payerReadLimit {
+	key := payerKey{payer, recipient}
+	var job *payerRead
+	admission := ctx
+	var stopWaiting context.CancelFunc
+	for {
+		o.mu.Lock()
+		if err := admission.Err(); err != nil {
+			o.mu.Unlock()
+			if stopWaiting != nil {
+				return SenderInfo{}, ErrObservationUnavailable
+			}
+			return SenderInfo{}, err
+		}
+		if err := o.validate(o.current); err != nil {
+			o.mu.Unlock()
+			return SenderInfo{}, err
+		}
+		now, entry := o.now(), o.payers[key]
+		if entry != nil {
+			entry.used = now
+			if entry.valid {
+				info := entry.info
+				info.Snapshot = o.current
+				o.mu.Unlock()
+				return info.clone(), nil
+			}
+			if entry.failure != nil && entry.failedAt == o.current.BlockHash && entry.failedGeneration == o.current.generation {
+				err := entry.failure
+				o.mu.Unlock()
+				return SenderInfo{}, err
+			}
+			if job = entry.job; job != nil {
+				break
+			}
+		}
+		if o.activeReads < o.payerReadLimit {
+			if entry == nil {
+				oldest, _ := o.prunePayers(now)
+				if len(o.payers) >= payerEntries {
+					delete(o.payers, oldest)
+				}
+				if o.payers == nil {
+					o.payers = make(map[payerKey]*payerEntry)
+				}
+				entry = &payerEntry{used: now}
+				o.payers[key] = entry
+			}
+			work, _ := ctx.Value(rpcWorkKey{}).(string)
+			read, cancel := context.WithTimeout(WithRPCWork(o.lifecycle, work), 15*time.Second)
+			job = &payerRead{done: make(chan struct{}), cancel: cancel}
+			entry.job = job
+			o.activeReads++
+			o.payerReads.Add(1)
+			go o.readPayer(read, key, entry, job, entry.version, o.current)
+			break
+		}
+		if o.payerReadWait == 0 {
 			o.mu.Unlock()
 			return SenderInfo{}, ErrObservationUnavailable
 		}
-		oldest, _ := o.prunePayers(now)
-		if len(o.payers) >= payerEntries {
-			delete(o.payers, oldest)
+		if stopWaiting == nil {
+			admission, stopWaiting = context.WithTimeout(ctx, o.payerReadWait)
+			defer stopWaiting()
 		}
-		if o.payers == nil {
-			o.payers = make(map[payerKey]*payerEntry)
+		if o.payerSlotReleased == nil {
+			o.payerSlotReleased = make(chan struct{})
 		}
-		entry = &payerEntry{}
-		o.payers[key] = entry
-	}
-	entry.used = now
-	if entry.valid {
-		info := entry.info
-		info.Snapshot = o.current
+		released := o.payerSlotReleased
 		o.mu.Unlock()
-		return info.clone(), nil
-	}
-	if entry.failure != nil && entry.failedAt == o.current.BlockHash && entry.failedGeneration == o.current.generation {
-		err := entry.failure
-		o.mu.Unlock()
-		return SenderInfo{}, err
-	}
-	job := entry.job
-	if job == nil {
-		if o.activeReads >= payerReadLimit {
-			o.mu.Unlock()
+		select {
+		case <-admission.Done():
 			return SenderInfo{}, ErrObservationUnavailable
+		case <-released:
 		}
-		work, _ := ctx.Value(rpcWorkKey{}).(string)
-		read, cancel := context.WithTimeout(WithRPCWork(o.lifecycle, work), 15*time.Second)
-		job = &payerRead{done: make(chan struct{}), cancel: cancel}
-		entry.job = job
-		o.activeReads++
-		o.payerReads.Add(1)
-		go o.readPayer(read, key, entry, job, entry.version, o.current)
 	}
 	job.waiters++
 	o.mu.Unlock()
@@ -173,6 +197,10 @@ func (o *PaymentObserver) readPayer(ctx context.Context, key payerKey, entry *pa
 	entry.job = nil
 	o.activeReads--
 	close(job.done)
+	if o.payerSlotReleased != nil {
+		close(o.payerSlotReleased)
+		o.payerSlotReleased = nil
+	}
 }
 
 func (o *PaymentObserver) invalidate() {

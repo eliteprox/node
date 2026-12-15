@@ -77,8 +77,8 @@ func TestCanceledRedemptionPassRotatesUnvisitedTickets(t *testing.T) {
 	second, _ := winningTicket(t, 2)
 	second.PayerAddress = first.PayerAddress
 	signTicket(t, second, key)
-	require.NoError(t, s.Admit(t.Context(), first))
-	require.NoError(t, s.Admit(t.Context(), second))
+	require.NoError(t, s.StoreWinningTicket(first))
+	require.NoError(t, s.StoreWinningTicket(second))
 	cancellations := make(chan context.CancelFunc, 2)
 	handler := f.Server.Config.Handler
 	f.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +113,7 @@ func TestDeliveryOutcomeSurvivesPassCancellation(t *testing.T) {
 			f := newRecoveryRPC(t)
 			s, _ := boundStore(t, "orchestrator", "http://redeemer.example", DefaultLimits)
 			ticket, _ := winningTicket(t, 1)
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			worker, err := NewWorker(s, f.Chain(t), destinationFunc(func(context.Context, *pm.SignedTicket) error {
@@ -149,14 +149,14 @@ func TestQueuePageRotatesAcrossRecipients(t *testing.T) {
 		copy.Ticket = &body
 		copy.TicketNonce = nonce
 		signTicket(t, &copy, key)
-		require.NoError(t, s.Admit(t.Context(), &copy))
+		require.NoError(t, s.StoreWinningTicket(&copy))
 	}
 	other, _ := winningTicket(t, 130)
 	other.Recipient[0] = 1
 	// Preserve the payer's key while changing the recipient.
 	other.PayerAddress = ticket.PayerAddress
 	signTicket(t, other, key)
-	require.NoError(t, s.Admit(t.Context(), other))
+	require.NoError(t, s.StoreWinningTicket(other))
 	page, err := s.page(t.Context(), 128)
 	require.NoError(t, err)
 	found := false
@@ -172,11 +172,11 @@ func TestBoundQueueFairnessLiabilityAndFinalizedExpiry(t *testing.T) {
 	s, _ := boundStore(t, "orchestrator", "http://redeemer.example", DefaultLimits)
 	first, key := winningTicket(t, 1)
 	first.ParamsExpirationBlock = big.NewInt(120)
-	require.NoError(t, s.Admit(t.Context(), first))
+	require.NoError(t, s.StoreWinningTicket(first))
 	second, _ := winningTicket(t, 2)
 	second.PayerAddress = first.PayerAddress
 	signTicket(t, second, key)
-	require.NoError(t, s.Admit(t.Context(), second))
+	require.NoError(t, s.StoreWinningTicket(second))
 	submitted := 0
 	worker, err := NewWorker(s, chain, destinationFunc(func(_ context.Context, ticket *pm.SignedTicket) error {
 		submitted++
@@ -222,6 +222,115 @@ func TestBoundQueueFairnessLiabilityAndFinalizedExpiry(t *testing.T) {
 	require.Equal(t, 1, exposed, "finalized expiry never reopens exposed randomness")
 }
 
+func TestStandaloneQueueReleasesCapacityForInvalidTickets(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase   string
+		round, expiry int64
+		badHash       bool
+	}{
+		{name: "schedule may extend deadline", phase: "held", round: 1, expiry: 330},
+		{name: "future round awaiting evidence", phase: "held", round: 2, expiry: 150},
+		{name: "before parameter expiry", phase: "held", round: 1, expiry: 105},
+		{name: "finalized round hash mismatch", phase: "invalid", round: 1, expiry: 10, badHash: true},
+		{name: "finalized mismatch preserves pending transaction", phase: "prepared", round: 1, expiry: 10, badHash: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecoveryRPC(t)
+			f.RoundLength, f.BlockTime = 110, uint64(time.Now().Add(time.Minute).Unix())
+			chain := f.Chain(t)
+			s, _ := boundStore(t, "redeemer", "chain", Limits{Pending: 1, PerRecipient: 1})
+			ticket, key := winningTicket(t, 1)
+			ticket.CreationRound, ticket.ParamsExpirationBlock = tc.round, big.NewInt(tc.expiry)
+			if tc.badHash {
+				ticket.CreationRoundBlockHash = common.HexToHash("0x2")
+			}
+			signTicket(t, ticket, key)
+			require.NoError(t, s.StoreWinningTicket(ticket))
+			var dest Destination = destinationFunc(func(context.Context, *pm.SignedTicket) error {
+				return errors.New("ticket is ineligible for submission")
+			})
+			if tc.phase == "prepared" {
+				key := recoveryKey(t)
+				prepared, err := chain.PrepareRedemption(t.Context(), key, big.NewInt(1), redeemTicket(ticket))
+				require.NoError(t, err)
+				require.NoError(t, s.RecordPrepared(t.Context(), ticket, prepared))
+				dest, err = NewChainDestination(t.Context(), s, chain, key, big.NewInt(1), RedemptionOptions{Timeout: time.Hour})
+				require.NoError(t, err)
+			}
+			worker, err := NewWorker(s, chain, dest)
+			require.NoError(t, err)
+			require.Empty(t, worker.Process(t.Context()))
+			require.Empty(t, f.Transactions(), "a finalized mismatch must stop recovery from broadcasting")
+			available, err := s.CapacityAvailable(t.Context(), ticket.Recipient)
+			require.NoError(t, err)
+			require.Equal(t, tc.phase != "held", available)
+			states, err := s.Redemptions()
+			require.NoError(t, err)
+			require.Len(t, states, 1)
+			require.Equal(t, tc.phase, states[0].Phase)
+			if tc.phase == "prepared" {
+				require.Equal(t, "invalid", ticketPhase(t, s, ticket.Sig))
+			}
+		})
+	}
+}
+
+func TestStandaloneWorkerRetriesFinalizedRoundHashNextPass(t *testing.T) {
+	f := newRecoveryRPC(t)
+	f.Round, f.UnavailableRoundHash, f.WaitForRoundHash = 3, 2, true
+	chain := f.Chain(t)
+	var hashReads atomic.Int64
+	chain.Contracts.RPC.SetObserver(func(o eth.RPCObservation) {
+		if o.Function == "blockHashForRound" {
+			hashReads.Add(1)
+		}
+	})
+	s, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
+	redeemerKey := recoveryKey(t)
+	for i, round := range []int64{2, 2, 3} {
+		ticket, key := winningTicket(t, int64(i+1))
+		ticket.CreationRound = round
+		ticket.CreationRoundBlockHash = common.HexToHash("0x2")
+		ticket.ParamsExpirationBlock = big.NewInt(200)
+		signTicket(t, ticket, key)
+		require.NoError(t, s.StoreWinningTicket(ticket))
+		if i < 2 {
+			prepared, err := chain.PrepareRedemption(t.Context(), redeemerKey, big.NewInt(1), redeemTicket(ticket))
+			require.NoError(t, err)
+			require.NoError(t, s.RecordPrepared(t.Context(), ticket, prepared))
+			if i == 0 {
+				require.NoError(t, broadcastRedemption(t.Context(), s, chain.Contracts, ticket.Sig, prepared))
+			}
+		}
+	}
+	worker := recoveryWorker(t, s, chain, redeemerKey)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	failures := worker.Process(ctx)
+	require.Len(t, failures, 1)
+	require.ErrorIs(t, failures[0], context.DeadlineExceeded)
+	require.EqualValues(t, 3, hashReads.Load(), "two snapshots and one prior-round lookup shared by recovery and settlement")
+	require.Len(t, f.Transactions(), 1, "recovery must wait for the round hash before sending")
+	s.recovery.mu.Lock()
+	tracking := len(s.recovery.tracking)
+	s.recovery.mu.Unlock()
+	require.Zero(t, tracking, "recovery must also wait before restarting replacement tracking")
+	var invalid int
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM ticket_state WHERE settlement='invalid'").Scan(&invalid))
+	require.Equal(t, 1, invalid, "the current-round ticket can settle during the stalled lookup's pass")
+
+	f.Mu.Lock()
+	f.UnavailableRoundHash = 0
+	f.Mu.Unlock()
+	_, err := s.db.Exec("UPDATE ticket_state SET next_attempt=0 WHERE settled=0")
+	require.NoError(t, err)
+	require.Empty(t, worker.Process(t.Context()))
+	require.EqualValues(t, 6, hashReads.Load(), "the next pass shares a fresh lookup")
+	require.Len(t, f.Transactions(), 1, "the recovered round hash proves a mismatch")
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM ticket_state WHERE settlement='invalid'").Scan(&invalid))
+	require.Equal(t, 3, invalid)
+}
+
 func TestStandaloneCostAndWalletPoliciesCoverSavedBytes(t *testing.T) {
 	f := newRecoveryRPC(t)
 	chain := f.Chain(t)
@@ -257,7 +366,7 @@ func TestStandaloneCostAndWalletPoliciesCoverSavedBytes(t *testing.T) {
 	require.NoError(t, chain.Contracts.Broadcast(t.Context(), prepared))
 	require.Len(t, f.Transactions(), 1)
 	s, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
-	require.NoError(t, s.Admit(t.Context(), ticket))
+	require.NoError(t, s.StoreWinningTicket(ticket))
 	require.NoError(t, s.RecordPrepared(t.Context(), ticket, prepared))
 	f.Mu.Lock()
 	f.Registered = true
@@ -289,7 +398,7 @@ func TestWithheldReplacementPreservesPendingTicket(t *testing.T) {
 				}
 				f.OnSend = func(*types.Transaction) { paused.Store(true) }
 			}
-			require.NoError(t, s.Admit(t.Context(), ticket))
+			require.NoError(t, s.StoreWinningTicket(ticket))
 			key := recoveryKey(t)
 			dest, err := NewChainDestination(t.Context(), s, chain, key, big.NewInt(1), RedemptionOptions{Timeout: 30 * time.Millisecond, MaxReplacements: 1})
 			require.NoError(t, err)
@@ -328,6 +437,26 @@ func TestWithheldReplacementPreservesPendingTicket(t *testing.T) {
 			require.Equal(t, "confirmed", ticketPhase(t, s, ticket.Sig))
 		})
 	}
+}
+
+func TestStandaloneWorkerWithholdsActiveReplacementAfterRoundHashChange(t *testing.T) {
+	f := newRecoveryRPC(t)
+	f.OnSend = func(*types.Transaction) {
+		f.Block++
+		f.RoundHash = common.HexToHash("0x2")
+	}
+	s, _ := boundStore(t, "redeemer", "chain", DefaultLimits)
+	ticket, _ := winningTicket(t, 1)
+	require.NoError(t, s.StoreWinningTicket(ticket))
+	worker := recoveryWorker(t, s, f.Chain(t), recoveryKey(t), RedemptionOptions{Timeout: 30 * time.Millisecond, MaxReplacements: 1})
+	nextResult := captureRecoveryResults(t, s)
+	require.Empty(t, worker.Process(t.Context()))
+	require.ErrorIs(t, nextResult().Error(), errReplacementDeferred)
+	require.Len(t, f.Transactions(), 1, "the live tracker must not replace the pending transaction")
+	require.Equal(t, "submitted", ticketPhase(t, s, ticket.Sig), "the worker has not settled the mismatch yet")
+	var identities int
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM redemption_transactions").Scan(&identities))
+	require.Equal(t, 1, identities, "the replacement must be blocked before persistence")
 }
 
 func TestRedemptionEligibility(t *testing.T) {

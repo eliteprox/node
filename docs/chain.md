@@ -128,7 +128,10 @@ governance proposal vote ID against|for|abstain [--reason TEXT]
 Claims default to the current round, which must be initialized. Unbonding and
 fee withdrawal claim earnings automatically. Fee withdrawals default to the
 configured account as recipient. Reward calls also default to the configured
-account; the target must be active and the caller authorized.
+account; the target must be active and the caller authorized, which is checked
+before simulation. To call reward every round, run a
+[reward caller](reward-caller.md) with a dedicated wallet rather than scheduling
+this command with the orchestrator wallet.
 
 ## Sign files locally
 

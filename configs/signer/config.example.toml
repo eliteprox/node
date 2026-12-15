@@ -10,6 +10,7 @@ MetricsListen = "127.0.0.1:8938"
 # KeystoreFile = "/run/secrets/livepeer-signer-keystore.json" # Override discovery.
 KeystorePasswordFile = "/run/secrets/livepeer-signer-keystore-password"
 # Encrypted geth account JSON; both files must be owner-only.
+# One trailing LF or CRLF is stripped from the keystore password file.
 # To use LIVEPEER_SIGNER_KEYSTORE_PASSWORD instead, remove KeystorePasswordFile.
 
 # Orchestrators to use

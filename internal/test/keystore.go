@@ -22,7 +22,7 @@ func WriteKeystore(t testing.TB, private *ecdsa.PrivateKey) (keystorePath, passw
 		private, err = crypto.GenerateKey()
 		require.NoError(t, err)
 	}
-	const password = "  test keystore password\r\n"
+	const password = "  test keystore password\r\n "
 	data, err := keystore.EncryptKey(&keystore.Key{
 		Id: uuid.New(), Address: crypto.PubkeyToAddress(private.PublicKey), PrivateKey: private,
 	}, password, 2, 1)

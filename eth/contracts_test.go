@@ -3,6 +3,8 @@ package eth
 import (
 	"encoding/json"
 	"math/big"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,4 +85,34 @@ func TestRedemptionSubmission(t *testing.T) {
 	hash, err = chain.Redeem(t.Context(), key, big.NewInt(1), ticket)
 	require.NoError(t, err)
 	require.Equal(t, sentHash, hash)
+}
+
+func TestRewardStatus(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := common.HexToAddress("0x0100")
+	f.RewardCaller = caller
+	u, err := url.Parse(f.Server.URL)
+	require.NoError(t, err)
+	rpc, err := NewRPC(u, nil)
+	require.NoError(t, err)
+	t.Cleanup(rpc.Close)
+	c, err := NewContracts(rpc, common.HexToAddress("0x1000"))
+	require.NoError(t, err)
+	status, err := c.RewardStatus(t.Context(), common.HexToAddress("0x1003"))
+	require.NoError(t, err)
+	require.True(t, status.Initialized && status.Active)
+	require.EqualValues(t, 1, status.Round.Int64())
+	require.Equal(t, caller, status.RewardCaller)
+	require.False(t, status.Rewarded())
+	f.Mu.Lock()
+	blocks := slices.Compact(slices.Clone(f.CallBlocks))
+	f.Mu.Unlock()
+	require.Len(t, blocks, 1, "one status read uses one block")
+	require.NotEqual(t, `"pending"`, blocks[0])
+	f.Mu.Lock()
+	f.LastRewardRound = 1
+	f.Mu.Unlock()
+	status, err = c.RewardStatus(t.Context(), common.HexToAddress("0x1003"))
+	require.NoError(t, err)
+	require.True(t, status.Rewarded())
 }

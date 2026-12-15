@@ -54,9 +54,13 @@ func TestObserverLocalImmutableSnapshot(t *testing.T) {
 		require.Equal(t, int64(50), s.Block.Int64(), "L2 height is not the protocol clock")
 		require.Equal(t, int64(5), s.Round.Int64())
 		require.Equal(t, int64(6), s.CurrentRound.Int64())
+		require.Zero(t, s.CurrentRoundStartBlock.Sign())
+		require.Equal(t, int64(1<<32), s.RoundLength.Int64())
 		s.Block.SetInt64(0)
 		s.Round.SetInt64(0)
 		s.CurrentRound.SetInt64(0)
+		s.CurrentRoundStartBlock.SetInt64(20)
+		s.RoundLength.SetInt64(0)
 	}
 	require.Equal(t, before, f.Stats(), "warm snapshots and status must be local")
 	require.True(t, o.Status().Healthy)

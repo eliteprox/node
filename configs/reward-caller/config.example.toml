@@ -1,0 +1,11 @@
+# Use a dedicated wallet: not a registered or active orchestrator, with no bonded stake.
+# Each orchestrator authorizes it once; see docs/reward-caller.md.
+Network = "arbitrum-one-mainnet"
+MetricsListen = "127.0.0.1:8943"
+# Account = "0xYOUR_DEDICATED_WALLET" # Only if this keystore holds several wallets; never an orchestrator key.
+KeystoreFile = "/run/secrets/livepeer-reward-caller-keystore.json"
+KeystorePasswordFile = "/run/secrets/livepeer-reward-caller-password"
+RPCURLFile = "/run/secrets/livepeer-rpc-url"
+Orchestrators = ["0xYOUR_ORCHESTRATOR"]
+# Files containing credentials must be owner-only. Password bytes are exact.
+# RewardMaxFeePerGas = "1000000000" # Optional ceiling, wei per gas.

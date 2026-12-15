@@ -120,6 +120,10 @@ type ChainSnapshot struct {
 	blockTime            time.Time
 	recipientActive      bool
 	recipientErr         error
+
+	CurrentRoundStartBlock *big.Int // Protocol L1 block at the start of CurrentRound.
+	RoundLength            *big.Int // Protocol L1 blocks per round.
+	priorRoundHashes       map[int64]ethcommon.Hash
 }
 
 func (c PaymentChain) Snapshot(ctx context.Context) (ChainSnapshot, error) {
@@ -127,7 +131,7 @@ func (c PaymentChain) Snapshot(ctx context.Context) (ChainSnapshot, error) {
 		return c.Observer.Snapshot(ctx)
 	}
 	at := time.Now()
-	snapshot, err := c.RedemptionSnapshot(ctx, "latest")
+	snapshot, err := c.redemptionSnapshot(ctx, "latest", true)
 	snapshot.observedAt = at
 	return snapshot, err
 }
@@ -154,7 +158,7 @@ func (a *paymentContracts) registry() [3]paymentContractAddress {
 	return [3]paymentContractAddress{{"roundsManager", &a.rounds}, {"ticketBroker", &a.broker}, {"bondingManager", &a.bonding}}
 }
 
-func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader) (ChainSnapshot, error) {
+func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader, withRoundTiming bool) (ChainSnapshot, error) {
 	if header.Hash == (ethcommon.Hash{}) || header.Number == nil {
 		return ChainSnapshot{}, errors.New("invalid chain header")
 	}
@@ -182,6 +186,11 @@ func (c PaymentChain) snapshotAt(ctx context.Context, header *miniHeader) (Chain
 	if err := snapshot.validateMetadata(); err != nil {
 		return ChainSnapshot{}, err
 	}
+	if withRoundTiming {
+		if err := c.Contracts.readSnapshot(ctx, ref, snapshot.roundTimingReads(snapshot.addresses.rounds)...); err != nil || !snapshot.validRoundTiming() {
+			return ChainSnapshot{}, errors.Join(ErrObservationUnavailable, err)
+		}
+	}
 	return snapshot, nil
 }
 
@@ -202,6 +211,31 @@ func (s ChainSnapshot) validateMetadata() error {
 	default:
 		return nil
 	}
+}
+
+func (s ChainSnapshot) validRoundTiming() bool {
+	if s.Block == nil || s.CurrentRoundStartBlock == nil || s.CurrentRoundStartBlock.Sign() < 0 ||
+		s.RoundLength == nil || s.RoundLength.Sign() <= 0 || s.RoundLength.BitLen() > 256 {
+		return false
+	}
+	elapsed := new(big.Int).Sub(s.Block, s.CurrentRoundStartBlock)
+	return elapsed.Sign() >= 0 && elapsed.Cmp(s.RoundLength) < 0
+}
+
+// TicketRedemptionDeadline returns the first protocol L1 block in which the
+// ticket is expired under this snapshot's round schedule, or nil if unknown.
+func (s ChainSnapshot) TicketRedemptionDeadline(creationRound int64) *big.Int {
+	if !s.ValidTicketRound(creationRound) || s.CurrentRound.Cmp(s.Round) < 0 ||
+		s.TicketValidityPeriod.Sign() <= 0 || !s.validRoundTiming() {
+		return nil
+	}
+	deadline := big.NewInt(creationRound)
+	deadline.Add(deadline, s.TicketValidityPeriod).Sub(deadline, s.CurrentRound)
+	deadline.Mul(deadline, s.RoundLength).Add(deadline, s.CurrentRoundStartBlock)
+	if deadline.BitLen() > 256 {
+		return nil
+	}
+	return deadline
 }
 
 // SenderInfo is a coherent view of a sender's collateral and the amount of

@@ -67,9 +67,41 @@ func (w *Worker) Process(ctx context.Context) []error {
 	defer w.mu.Unlock()
 	s := w.store
 	failures := ReconcileSubmitted(ctx, s, w.chain)
+	standalone := s.binding.Role == "redeemer"
+	finalizedSnapshot := sync.OnceValue(func() eth.ChainSnapshot {
+		snapshot, err := w.chain.RedemptionSnapshot(ctx, "finalized")
+		if err != nil {
+			failures = append(failures, err)
+		}
+		return snapshot
+	})
+	type roundHash struct {
+		hash  common.Hash
+		known bool
+	}
+	finalizedRoundHashes := map[int64]roundHash{}
+	readRoundHash := func(round int64) (common.Hash, bool) {
+		finalized := finalizedSnapshot()
+		if !finalized.ValidTicketRound(round) {
+			return common.Hash{}, false
+		}
+		result, cached := finalizedRoundHashes[round]
+		if !cached {
+			lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+			hash, err := w.chain.RoundHashAt(lookup, round, finalized)
+			cancel()
+			result = roundHash{hash, err == nil}
+			finalizedRoundHashes[round] = result
+			if err != nil {
+				failures = append(failures, err)
+			}
+		}
+		return result.hash, result.known
+	}
 	_, local := w.destination.(*ChainDestination)
 	if local {
-		failures = append(failures, s.recovery.resume(ctx)...)
+		recoveryFailures := s.recovery.resume(ctx, readRoundHash)
+		failures = append(failures, recoveryFailures...)
 	}
 	page, err := s.page(ctx, 128)
 	if err != nil {
@@ -83,10 +115,7 @@ func (w *Worker) Process(ctx context.Context) []error {
 	if err != nil {
 		return append(failures, err)
 	}
-	finalized, finalErr := w.chain.RedemptionSnapshot(ctx, "finalized")
-	if finalErr != nil {
-		failures = append(failures, finalErr)
-	}
+	finalized := finalizedSnapshot()
 	type activity struct {
 		active bool
 		err    error
@@ -103,7 +132,7 @@ func (w *Worker) Process(ctx context.Context) []error {
 			failures = append(failures, e)
 			continue
 		}
-		if finalErr == nil {
+		if finalized.Number != nil {
 			used, e := w.chain.TicketUseAt(ctx, t.Hash(), finalized)
 			if e != nil {
 				failures = append(failures, e)
@@ -114,6 +143,10 @@ func (w *Worker) Process(ctx context.Context) []error {
 				phase = "used"
 			} else if finalized.TicketExpired(t.CreationRound) {
 				phase = "expired"
+			} else if standalone {
+				if hash, known := readRoundHash(t.CreationRound); known && (hash == (common.Hash{}) || hash != t.CreationRoundBlockHash) {
+					phase = "invalid"
+				}
 			}
 			if phase != "" {
 				if e = s.settle(ctx, t, phase, finalized); e != nil {

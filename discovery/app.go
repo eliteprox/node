@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -54,9 +55,16 @@ func Root(out, errOut io.Writer) *cobra.Command {
 					return boa.NewUserInputError(err)
 				}
 				defer app.Close()
+				nodes := slices.Clone(p.Nodes)
+				for i, node := range nodes {
+					if node.Value.RawQuery != "" {
+						nodes[i].Value = node.Value.Clone()
+						nodes[i].Value.RawQuery = "REDACTED"
+					}
+				}
 				return toml.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
 					"Network": &p.Network, "Listen": &p.Listen, "MetricsListen": &p.MetricsListen,
-					"Nodes": &p.Nodes, "Grants": &p.Grants,
+					"Nodes": &nodes, "Grants": &p.Grants,
 					"AdvertiseNodes": &p.AdvertiseNodes, "AdvertiseRunners": &p.AdvertiseRunners,
 					"RefreshInterval": &p.RefreshInterval, "MaxFailedRefreshes": &p.MaxFailedRefreshes,
 				})

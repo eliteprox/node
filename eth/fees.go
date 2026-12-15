@@ -94,6 +94,7 @@ func (c *Contracts) fees(ctx context.Context, initialTip *big.Int, inspect bool)
 type WaitOptions struct {
 	Timeout         time.Duration
 	MaxReplacements uint64
+	PriorAttempts   []common.Hash
 }
 
 type Confirmation struct {
@@ -157,11 +158,25 @@ func (c *Contracts) replacement(ctx context.Context, previous SignedTransaction,
 	return SignedTransaction{Hash: signed.Hash(), Raw: raw, Nonce: old.Nonce(), From: previous.From}, plan, nil
 }
 
+// PrepareReplacement signs a fresh plan on the unresolved transaction's nonce
+// with fees sufficient to replace it if another RPC node still holds it.
+func (c *Contracts) PrepareReplacement(ctx context.Context, previous SignedTransaction, plan TransactionPlan, key *Key, chainID *big.Int) (SignedTransaction, error) {
+	_, bumped, err := c.replacement(ctx, previous, key)
+	if err != nil {
+		return SignedTransaction{}, err
+	}
+	plan.FeeCapWei, plan.TipCapWei = bumped.FeeCapWei, bumped.TipCapWei
+	return c.prepareAtNonce(ctx, plan, key, chainID, nil, &previous.Nonce)
+}
+
 // WaitConfirmation retains the signed identity and watches every attempt. The
 // callback runs before each replacement broadcast, allowing callers to report
 // its hash and resolved fees even if a send has an uncertain outcome.
 func (c *Contracts) WaitConfirmation(ctx context.Context, first SignedTransaction, key *Key, options WaitOptions, beforeBroadcast func(SignedTransaction, TransactionPlan) error) (Confirmation, error) {
-	result := Confirmation{Attempts: []common.Hash{first.Hash}}
+	result := Confirmation{Attempts: append([]common.Hash(nil), options.PriorAttempts...)}
+	if len(result.Attempts) == 0 || result.Attempts[len(result.Attempts)-1] != first.Hash {
+		result.Attempts = append(result.Attempts, first.Hash)
+	}
 	if options.Timeout <= 0 {
 		return result, errors.New("transaction timeout must be positive")
 	}
@@ -188,12 +203,12 @@ func (c *Contracts) WaitConfirmation(ctx context.Context, first SignedTransactio
 			return result, err
 		}
 		result.Attempts = append(result.Attempts, next.Hash)
-		if beforeBroadcast != nil {
-			if err := beforeBroadcast(next, plan); err != nil {
-				return result, err
+		if err := c.broadcast(ctx, next, func() error {
+			if beforeBroadcast != nil {
+				return beforeBroadcast(next, plan)
 			}
-		}
-		if err := c.Broadcast(ctx, next); err != nil {
+			return nil
+		}); err != nil {
 			return result, err
 		}
 		previous = next

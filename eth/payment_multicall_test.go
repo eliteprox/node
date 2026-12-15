@@ -64,12 +64,16 @@ func TestArbitrumObserverBudget(t *testing.T) {
 			f.Update(func(s *test.ChainState) {
 				payerHistoryBloom(s, tc.bloom)
 				s.GasBalance = 17
+				s.RoundStartBlock, s.RoundLength = 25, 155
 				if tc.gap == 129 {
 					s.Deposit = 0
 				}
 			})
 			f.Reset()
 			require.NoError(t, o.refresh(t.Context()))
+			require.Equal(t, big.NewInt(25), o.current.CurrentRoundStartBlock)
+			require.Equal(t, big.NewInt(155), o.current.RoundLength)
+			require.Equal(t, big.NewInt(490), o.current.TicketRedemptionDeadline(5))
 			stats := f.Stats()
 			require.Equal(t, tc.logs, stats.Calls["eth_getLogs"])
 			if tc.gap == 129 {
@@ -248,13 +252,16 @@ func TestArbitrumObserverPinnedFallback(t *testing.T) {
 		update  func(*test.ChainState)
 		headers int
 	}{
-		{"round", func(s *test.ChainState) { s.Round, s.CurrentRound = 6, 6 }, 2},
+		{"round", func(s *test.ChainState) { s.Round, s.CurrentRound, s.RoundStartBlock = 6, 6, 60 }, 2},
 		{"controller", func(s *test.ChainState) { s.Contracts["TicketBroker"] = common.HexToAddress("0xb0") }, 2},
 		{"aggregate", func(s *test.ChainState) { s.Fail = "Multicall3.aggregate3" }, 3},
 		{"anchor", func(s *test.ChainState) { s.Fail = "ArbSys.arbBlockHash" }, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, o, now := newArbitrumTestObserver(t)
+			if tc.name == "round" {
+				f.Update(func(s *test.ChainState) { s.RoundLength = 60 })
+			}
 			held := warmPayer(t, o, arbitrumTestPayer, o.recipient)
 			advanceArbitrum(f, *now, 20)
 			f.Update(func(s *test.ChainState) {
@@ -351,6 +358,62 @@ func TestArbitrumSnapshotOptionalReads(t *testing.T) {
 	require.True(t, o.Status().RecipientActive)
 	require.Equal(t, []int64{1}, balances, "retain the last successful sample")
 	require.Equal(t, 2, f.Stats().RoundTrips)
+}
+
+func TestArbitrumSnapshotRequiresRoundTiming(t *testing.T) {
+	f, o, now := newArbitrumTestObserver(t)
+	require.NoError(t, o.refresh(t.Context()))
+	previous := o.current.BlockHash
+	for _, tt := range []struct {
+		name   string
+		update func(*test.ChainState)
+	}{
+		{"missing timing", func(s *test.ChainState) { s.Fail = "RoundsManager.roundLength" }},
+		{"inconsistent timing", func(s *test.ChainState) { s.Fail, s.RoundLength = "", s.L1Block }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			advanceObserver(f, *now)
+			f.Update(tt.update)
+			f.Reset()
+			require.Error(t, o.refresh(t.Context()))
+			require.Equal(t, 1, f.Stats().Calls["Multicall3.aggregate3"])
+			require.Equal(t, previous, o.current.BlockHash)
+		})
+	}
+}
+
+func TestArbitrumObserverInvalidatesEarlierTicketSchedules(t *testing.T) {
+	f, o, now := newArbitrumTestObserver(t)
+	f.Update(func(s *test.ChainState) { s.RoundLength = 100 })
+	require.NoError(t, o.refresh(t.Context()))
+	initial, err := o.Snapshot(t.Context())
+	require.NoError(t, err)
+
+	advanceObserver(f, *now)
+	f.Update(func(s *test.ChainState) {
+		s.L1Block, s.RoundStartBlock, s.Round, s.CurrentRound = 100, 100, 6, 6
+	})
+	require.NoError(t, o.refresh(t.Context()))
+	require.NoError(t, initial.Validate(), "the round transition preserves the deadline")
+	held, err := o.Snapshot(t.Context())
+	require.NoError(t, err)
+
+	checkSchedule := func(update func(*test.ChainState), deadline int64) {
+		t.Helper()
+		advanceObserver(f, *now)
+		f.Update(update)
+		require.NoError(t, o.refresh(t.Context()))
+		require.ErrorIs(t, held.Validate(), ErrObservationUnavailable)
+		held, err = o.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, big.NewInt(deadline), held.TicketRedemptionDeadline(6))
+	}
+	checkSchedule(func(s *test.ChainState) { s.RoundLength = 50 }, 250)
+	checkSchedule(func(s *test.ChainState) {
+		call := test.ChainCall{To: s.Contracts["TicketBroker"], Function: "TicketBroker.ticketValidityPeriod"}
+		s.Results = map[test.ChainCall]string{call: "0x" + word(2)}
+	}, 200)
+	checkSchedule(func(s *test.ChainState) { s.RoundStartBlock = 99 }, 199)
 }
 
 func TestArbitrumObserverColdReadDuringSkippedLogs(t *testing.T) {

@@ -23,9 +23,10 @@ func TestAccountCreate(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			dir := t.TempDir()
 			path, passwordPath := filepath.Join(dir, "account.json"), filepath.Join(dir, "password")
-			require.NoError(t, os.WriteFile(passwordPath, []byte(password), 0600))
+			fileContents := password
 			args := []string{"account", "create"}
 			if source == "config password file" {
+				fileContents += "\r\n"
 				config := filepath.Join(dir, "chain.toml")
 				require.NoError(t, os.WriteFile(config, []byte(fmt.Sprintf("KeystoreFile = 'account.json'\nKeystorePasswordFile = 'password'\nAccount = %q\n", testAccount)), 0600))
 				args = append(args, "--config", config, "--output", "json")
@@ -33,6 +34,7 @@ func TestAccountCreate(t *testing.T) {
 				t.Setenv("LIVEPEER_CHAIN_KEYSTORE_PASSWORD", password)
 				args = append(args, "--keystore-file", path)
 			}
+			require.NoError(t, os.WriteFile(passwordPath, []byte(fileContents), 0600))
 			var output bytes.Buffer
 			root := Root(&output, &output)
 			root.SetArgs(append(append([]string{}, args...), "--print-config"))
@@ -42,7 +44,7 @@ func TestAccountCreate(t *testing.T) {
 			root = Root(&output, &output)
 			root.SetArgs(args)
 			require.NoError(t, root.Execute(), "creation must work without RPC")
-			key, err := eth.OpenKeystoreFile(path, passwordPath)
+			key, err := eth.OpenKeystore(path, new(password), "")
 			require.NoError(t, err, "the generated keystore must load with the exact password bytes")
 			require.NotEqual(t, common.Address{}, key.Address())
 			require.NotEqual(t, previous, key.Address(), "each creation must generate a fresh account")
@@ -73,7 +75,7 @@ func TestAccountCreate(t *testing.T) {
 			require.EqualValues(t, keystore.StandardScryptP, stored.Crypto.KDFParams["p"])
 			contents, err := os.ReadFile(passwordPath)
 			require.NoError(t, err)
-			require.Equal(t, password, string(contents))
+			require.Equal(t, fileContents, string(contents))
 			output.Reset()
 			root = Root(&output, &output)
 			root.SetArgs(args)

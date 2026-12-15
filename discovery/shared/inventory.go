@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/livepeer/node/destination"
+	"github.com/livepeer/node/eth"
 )
 
-const MaxBody = 1 << 20
+const MaxBody = 3 << 20
 const ClockSkew = 30 * time.Second
 
 // Runner exposes the fields used to validate and compare an inventory record.
@@ -19,22 +21,47 @@ type Runner interface {
 }
 
 type Entry[R Runner] struct {
-	Address string `json:"address"`
-	Runners []R    `json:"runners"`
+	Address      string `json:"address"`
+	Orchestrator string `json:"orchestrator,omitempty"`
+	Runners      []R    `json:"runners"`
 }
 
-// ValidateURL checks discovery base URLs, retaining deployment paths.
+// ValidateURL checks the orchestrator address in a discovery response.
 func ValidateURL(u *url.URL) error {
-	if destination.ValidateURL(u) != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if ValidateEndpointURL(u) != nil || u.RawQuery != "" {
 		return errors.New("discovery URL must be absolute HTTP(S) without credentials, query or fragment")
 	}
 	return nil
 }
 
+// ValidateEndpointURL checks the URL used to fetch a discovery response.
+func ValidateEndpointURL(u *url.URL) error {
+	if destination.ValidateURL(u) != nil || u.User != nil || u.Fragment != "" || u.ForceQuery && u.RawQuery == "" {
+		return errors.New("discovery URL must be absolute HTTP(S) without credentials, an empty query, or a fragment")
+	}
+	if strings.ContainsFunc(u.RawQuery, func(r rune) bool { return r <= ' ' || r == '\x7f' }) {
+		return errors.New("discovery URL query contains an unescaped space or control character")
+	}
+	return nil
+}
+
+// StaticEndpoint adds /discovery to a base URL if needed.
+func StaticEndpoint(u *url.URL) (*url.URL, error) {
+	if err := ValidateEndpointURL(u); err != nil {
+		return nil, err
+	}
+	endpoint := u.Clone()
+	if endpoint.RawQuery == "" {
+		endpoint.RawPath = strings.TrimRight(endpoint.EscapedPath(), "/") + "/discovery"
+		endpoint.Path, _ = url.PathUnescape(endpoint.RawPath)
+	}
+	return endpoint, nil
+}
+
 func Read(body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, MaxBody+1))
 	if err != nil || len(data) > MaxBody {
-		return nil, errors.New("discovery response unreadable or exceeds 1 MiB")
+		return nil, errors.New("discovery response unreadable or exceeds 3 MiB")
 	}
 	return data, nil
 }
@@ -43,9 +70,10 @@ func Read(body io.Reader) ([]byte, error) {
 // Empty inventories succeed; advertised runners with no valid candidates fail.
 func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 	var wire []struct {
-		Address string            `json:"address"`
-		Runners []json.RawMessage `json:"runners"`
-		Nodes   json.RawMessage   `json:"nodes"`
+		Address      string            `json:"address"`
+		Orchestrator json.RawMessage   `json:"orchestrator"`
+		Runners      []json.RawMessage `json:"runners"`
+		Nodes        json.RawMessage   `json:"nodes"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil || wire == nil {
 		return nil, errors.New("discovery response must be an array of entries")
@@ -66,7 +94,11 @@ func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 		if err != nil || ValidateURL(address) != nil {
 			continue
 		}
-		out := Entry[R]{Address: entry.Address, Runners: make([]R, 0, len(entry.Runners))}
+		var recipient, orchestrator string
+		if entry.Orchestrator != nil && json.Unmarshal(entry.Orchestrator, &recipient) == nil && eth.ValidAddress(recipient) {
+			orchestrator = recipient
+		}
+		out := Entry[R]{Address: strings.TrimSuffix(entry.Address, "#"), Orchestrator: orchestrator, Runners: make([]R, 0, len(entry.Runners))}
 		for _, raw := range entry.Runners {
 			var runner R
 			if json.Unmarshal(raw, &runner) != nil {
@@ -75,6 +107,13 @@ func Decode[R Runner](data []byte, now time.Time) ([]Entry[R], error) {
 			endpoint, app, stamp := runner.DiscoveryIdentity()
 			if _, err := destination.ParseURL(endpoint); err != nil || app == "" {
 				continue
+			}
+			if r, ok := any(runner).(interface{ DiscoveryOpenAPIURL() string }); ok {
+				if link := r.DiscoveryOpenAPIURL(); link != "" {
+					if _, err := destination.ParseURL(link); err != nil {
+						continue
+					}
+				}
 			}
 			observed, err := time.Parse(time.RFC3339Nano, stamp)
 			if err != nil || observed.After(now.Add(ClockSkew)) {
@@ -114,6 +153,7 @@ func Merge[R Runner](entries []Entry[R]) []Entry[R] {
 	}
 	result := make([]Entry[R], 0, len(entries))
 	groups := make(map[string]int)
+	latestObserved := make(map[int]time.Time)
 	for i, entry := range entries {
 		group, exists := groups[entry.Address]
 		if !exists {
@@ -125,6 +165,9 @@ func Merge[R Runner](entries []Entry[R]) []Entry[R] {
 			endpoint, _, _ := runner.DiscoveryIdentity()
 			win := winners[endpoint]
 			if win.entry == i && win.runner == j {
+				if len(result[group].Runners) == 0 || win.observed.After(latestObserved[group]) {
+					latestObserved[group], result[group].Orchestrator = win.observed, entry.Orchestrator
+				}
 				result[group].Runners = append(result[group].Runners, runner)
 			}
 		}

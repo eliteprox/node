@@ -127,8 +127,7 @@ For paid operation, select an on-chain `Network` and supply:
   [Ethereum keystores](configuration.md#ethereum-keystores).
 - `RPCURLFile` or `LIVEPEER_ORCHESTRATOR_RPC_URL`: RPC credential.
 - `ChainID` and `Controller` for custom networks.
-- `TicketFaceValue` and `TicketWinProb`: positive uint256 ticket parameters.
-  The winning probability must be less than `2^256 - 1`.
+- `TicketFaceValue`: baseline payout for a winning ticket in wei.
 - Exactly one conversion source: `WeiPerUSD` or `ETHUSDFeed` (Arbitrum supplies a feed).
 
 The payment database has a [default path](configuration.md); `RedeemerDB` /
@@ -161,6 +160,43 @@ does not apply to a tokens session.
 five seconds and is authorized by the same `Livepeer-Segment` header as
 `POST .../payment`. Follow-up payments reuse that payment route.
 
+Node sizes tickets when it issues or refreshes paid session parameters. It
+starts from `TicketFaceValue` and caps the payout by the payer's deposit divided
+by `PayerDepositMultiplier` (default 1) and by the recipient's claimable reserve.
+The full claimable reserve is available when this payer has no redemptions already
+in flight locally with this recipient or their deposit is at least three times the
+total face value of those redemptions. Below that threshold, Node subtracts that
+face value from the reserve cap. Redemptions with uncertain delivery or direct
+send outcomes count while they can still settle. A separate cap uses the payer's
+deposit plus claimable reserve, less all locally unsettled wins across recipients,
+including queued wins.
+
+Fixed-price and metered payments use the same collateral rule. Fund at least
+one win, with at most a 0.1% chance that payouts exceed available collateral
+and at most a 1% reduction in expected payout among accepted batches. Quotes
+use the job price or the metered session's ten-second opening fee. On receipt,
+Node rechecks the submitted count against collateral and queue capacity,
+including for top-ups and batches with no winners. Node credits the batch after
+storing its winners. If the winning payouts exceed available collateral, the
+payment fails and its ticket nonces cannot be reused.
+
+Set `TicketFaceValue` high enough to cover typical redemption costs on your
+chain. The example config uses `2400000000000000` wei (0.0024 ETH), based on
+a fixed Arbitrum redemption cost estimate of 0.000012 ETH and a 0.5% gas target.
+On Arbitrum One, Node requires a payout above that estimated cost. The redeemer
+checks the actual transaction cost estimate again before submitting.
+
+Quotes prefer fewer tickets, up to 100, and larger face values at the same
+count. Node searches smaller payouts when the odds cannot encode the required
+expected value at the preferred face value. The search is bounded, so unusually
+narrow fractional expected value limits can leave a quote unpayable. Metered
+tickets target `MeteredTicketSeconds` seconds of quoted usage (default 3), with
+odds reduced when needed to fit the collateral limits. The signer bills elapsed
+time and carries forward credit. Set `MaxTicketEV` and `MaxBatchEV` to match the
+signer's limits, in wei. Their defaults are `3000000000000` and
+`20000000000000`. Node accepts legacy `TicketWinProb` configuration. Ticket odds
+are calculated from expected value and face value.
+
 `WeiPerUSD` sets a fixed conversion. Alternatively, set `ETHUSDFeed` to a
 Chainlink-compatible ETH/USD feed on the payment chain. The feed is checked
 every hour; `PriceMaxAge` must be positive and defaults to two hours. Startup
@@ -182,7 +218,7 @@ Paid `/readyz` returns 503 until payment dependencies and the redemption worker
 are ready. See [metrics and operational events](metrics.md) for requirements,
 app/runner measurements, queue monitoring, and scrape/query examples.
 
-The registry accepts up to 256 runners, 512 retained apps per runner, 1,024 apps
+The registry accepts up to 256 runners, 1,024 retained apps per runner, 1,024 apps
 globally (including draining apps), and 10,000 sessions, with 25 generated
 proxies per session. Control requests have 64 admission slots and a five-second
 body deadline. Streaming requests have 256 separate slots.

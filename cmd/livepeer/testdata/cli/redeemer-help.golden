@@ -19,7 +19,7 @@ Flags:
   -a, --account string                     Dedicated redemption wallet; must not be an orchestrator (env: LIVEPEER_REDEEMER_ACCOUNT)
   -r, --redeemer-db string                 Winning-ticket SQLite database (env: LIVEPEER_REDEEMER_REDEEMER_DB, required)
   -k, --keystore-file string               Encrypted geth redemption account JSON file (env: LIVEPEER_REDEEMER_KEYSTORE_FILE)
-      --keystore-password-file string      Owner-only file containing exact password bytes (env: LIVEPEER_REDEEMER_KEYSTORE_PASSWORD_FILE)
+      --keystore-password-file string      Owner-only keystore password file (env: LIVEPEER_REDEEMER_KEYSTORE_PASSWORD_FILE)
       --rpc-url-file string                 (env: LIVEPEER_REDEEMER_RPC_URL_FILE)
       --auth-webhook-file string            (env: LIVEPEER_REDEEMER_AUTH_WEBHOOK_FILE)
       --auth-webhook-headers-file string    (env: LIVEPEER_REDEEMER_AUTH_WEBHOOK_HEADERS_FILE)

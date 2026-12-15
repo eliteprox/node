@@ -199,6 +199,23 @@ const receiptAdmissionQuery = `SELECT m.number,m.hash,EXISTS(SELECT 1 FROM winni
 // engine publishes replay guards or credit. Check exposure and liability in the
 // same transaction so redemption and concurrent receipts cannot race these gates.
 func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Address, randHash ethcommon.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot) error {
+	return s.StoreFundedWinningTickets(ctx, payer, randHash, collateral, tickets, snapshot, nil)
+}
+
+type ReceiptFunding struct {
+	Recipient                   ethcommon.Address
+	Reserve, FaceValue, WinProb *big.Int
+	BatchSize                   int
+}
+
+var (
+	ErrReceiptRisk   = fmt.Errorf("batch exceeds reserve risk limits: %w", pm.ErrPayerUnavailable)
+	ErrWinningPayout = fmt.Errorf("winning payout exceeds available collateral: %w", pm.ErrPayerUnavailable)
+)
+
+// StoreFundedWinningTickets checks batch risk and the actual payout in the same
+// transaction as the winning-ticket inserts.
+func (s *RedeemerDB) StoreFundedWinningTickets(ctx context.Context, payer ethcommon.Address, randHash ethcommon.Hash, collateral *big.Int, tickets []*pm.SignedTicket, snapshot pm.ChainSnapshot, funding *ReceiptFunding) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -212,7 +229,7 @@ func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Ad
 	if err := tx.StmtContext(ctx, s.admission).QueryRowContext(ctx, randHash.Hex()).Scan(&number, &hash, &exposed); err != nil {
 		return err
 	}
-	if number.Valid && (snapshot.Number == nil || snapshot.Number.Cmp(big.NewInt(number.Int64)) < 0 || (snapshot.Number.Cmp(big.NewInt(number.Int64)) == 0 && snapshot.BlockHash.Hex() != hash.String)) {
+	if !coversCollateralWatermark(snapshot, number, hash) {
 		return pm.ErrPayerUnavailable
 	}
 	// Once redemption can reveal randomness, this epoch must never accept
@@ -220,9 +237,50 @@ func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Ad
 	if exposed != 0 {
 		return ErrExposedRandomness
 	}
-	if len(tickets) > 0 {
-		if err := s.capacity(ctx, tx, tickets[0].Recipient, len(tickets)); err != nil {
+	count := len(tickets)
+	var recipient ethcommon.Address
+	var covered int
+	if funding != nil {
+		if funding.BatchSize < count || funding.BatchSize < 1 || funding.BatchSize > pm.MaxTicketBatchSize {
+			return errors.New("invalid receipt batch size")
+		}
+		count, recipient = funding.BatchSize, funding.Recipient
+		available, err := availableCollateral(ctx, tx, payer, recipient, funding.Reserve, collateral)
+		if err != nil {
 			return err
+		}
+		if err := snapshot.Validate(); err != nil {
+			return err
+		}
+		covered = pm.CoveredWins(count, funding.FaceValue, available)
+		// Older callers omit odds and must fund the entire submitted batch.
+		if (funding.WinProb == nil && covered < count) ||
+			(funding.WinProb != nil && !pm.BatchRiskAllowed(count, covered, funding.WinProb)) {
+			return ErrReceiptRisk
+		}
+	} else if count > 0 {
+		recipient = tickets[0].Recipient
+	}
+	if count > 0 {
+		if err := s.capacity(ctx, tx, recipient, count); err != nil {
+			return err
+		}
+	}
+	if funding != nil {
+		for _, ticket := range tickets {
+			if err := validStoredTicket(ticket); err != nil {
+				return err
+			}
+			if ticket.PayerAddress != payer || ticket.Recipient != recipient || ticket.RecipientRandHash != randHash ||
+				ticket.FaceValue.Cmp(funding.FaceValue) != 0 || (funding.WinProb != nil && ticket.WinProb.Cmp(funding.WinProb) != 0) {
+				return errors.New("winning ticket does not match receipt")
+			}
+		}
+		if len(tickets) > covered {
+			if err := snapshot.Validate(); err != nil {
+				return err
+			}
+			return ErrWinningPayout
 		}
 	}
 	for _, ticket := range tickets {
@@ -230,17 +288,30 @@ func (s *RedeemerDB) StoreWinningTickets(ctx context.Context, payer ethcommon.Ad
 			return err
 		}
 	}
-	pending, err := s.unsettledLiability(ctx, tx, payer)
-	if err != nil {
-		return err
-	}
-	if pending.Cmp(collateral) > 0 {
-		return pm.ErrPayerUnavailable
+	if funding == nil {
+		pending, err := unsettledLiability(ctx, tx, payer, ethcommon.Address{})
+		if err != nil {
+			return err
+		}
+		if pending.Cmp(collateral) > 0 {
+			return pm.ErrPayerUnavailable
+		}
 	}
 	if err := snapshot.Validate(); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func coversCollateralWatermark(snapshot pm.ChainSnapshot, number sql.NullInt64, hash sql.NullString) bool {
+	if !number.Valid {
+		return true
+	}
+	if snapshot.Number == nil {
+		return false
+	}
+	height := snapshot.Number.Cmp(big.NewInt(number.Int64))
+	return height > 0 || (height == 0 && snapshot.BlockHash.Hex() == hash.String)
 }
 
 func validStoredTicket(t *pm.SignedTicket) error {

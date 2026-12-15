@@ -46,6 +46,10 @@ func TestCanonicalPaymentSnapshotAndCollateral(t *testing.T) {
 				s.OmitL1 = !l2
 				s.Payer, s.Recipient = sender, recipient
 				s.Deposit, s.Reserve, s.Claimable, s.WithdrawRound = 10, 50, 7, 9
+				s.CurrentRound, s.RoundLength, s.RoundStartBlock = 6, 1000, s.Number-10
+				if l2 {
+					s.RoundStartBlock = s.L1Block - 10
+				}
 			})
 			blockHash := fixture.State().RoundHash.Hex()
 			rpc, err := OpenRPC(fixture.URL)
@@ -63,6 +67,10 @@ func TestCanonicalPaymentSnapshotAndCollateral(t *testing.T) {
 			require.Equal(t, expected, snapshot.Block)
 			require.Equal(t, big.NewInt(5), snapshot.Round)
 			require.Equal(t, ethcommon.HexToHash(blockHash), snapshot.RoundHash)
+			require.Equal(t, big.NewInt(expected.Int64()-10), snapshot.CurrentRoundStartBlock)
+			require.Equal(t, big.NewInt(1000), snapshot.RoundLength)
+			require.Equal(t, big.NewInt(expected.Int64()+1990), snapshot.TicketRedemptionDeadline(5))
+			require.Nil(t, snapshot.TicketRedemptionDeadline(3), "creation round 3 expired at round 6")
 			active, err := chain.IsActive(t.Context(), recipient)
 			require.NoError(t, err)
 			require.True(t, active)
@@ -71,6 +79,7 @@ func TestCanonicalPaymentSnapshotAndCollateral(t *testing.T) {
 			require.Equal(t, snapshot.Block, funds.Snapshot.Block)
 			require.Equal(t, snapshot.Round, funds.Snapshot.Round)
 			require.Equal(t, snapshot.RoundHash, funds.Snapshot.RoundHash)
+			require.Equal(t, snapshot.TicketRedemptionDeadline(5), funds.Snapshot.TicketRedemptionDeadline(5))
 			require.Equal(t, snapshot.blockReference, funds.Snapshot.blockReference)
 			require.Equal(t, big.NewInt(10), funds.Deposit)
 			require.Equal(t, big.NewInt(9), funds.WithdrawRound)
@@ -78,7 +87,14 @@ func TestCanonicalPaymentSnapshotAndCollateral(t *testing.T) {
 			readiness, err := chain.PayerFunds(t.Context(), sender, ethcommon.Address{})
 			require.NoError(t, err)
 			require.Equal(t, big.NewInt(50), readiness.Reserve, "readiness uses total remaining reserve")
+			fixture.Update(func(s *test.ChainState) { s.RoundLength = 10 })
+			_, err = chain.Snapshot(t.Context())
+			require.ErrorIs(t, err, ErrObservationUnavailable, "the observed block must fall within the reported current round")
+			fixture.Update(func(s *test.ChainState) { s.Fail, s.RoundLength = "RoundsManager.roundLength", 1000 })
+			_, err = chain.Snapshot(t.Context())
+			require.ErrorIs(t, err, ErrObservationUnavailable, "round timing RPC failure must mark the snapshot unavailable")
 			fixture.Update(func(s *test.ChainState) {
+				s.Fail = ""
 				s.Before = func(_ context.Context, name string) {
 					if name == "Controller.getContract" {
 						fixture.Update(func(s *test.ChainState) { s.Hash = ethcommon.HexToHash("0xdead") })

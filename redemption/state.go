@@ -17,6 +17,8 @@ import (
 
 var ErrCapacity = errors.New("winning-ticket queue capacity exhausted")
 var ErrConflict = errors.New("ticket scheduling metadata conflicts with stored ticket")
+var errInvalidWinningTicket = errors.New("invalid winning ticket")
+var errInvalidTicketLifetime = errors.New("invalid ticket lifetime")
 
 type Limits struct{ Pending, PerRecipient int }
 
@@ -232,11 +234,10 @@ func (s *RedeemerDB) capacity(ctx context.Context, tx *sql.Tx, recipient common.
 	return nil
 }
 
-// Admit is the untrusted HTTP boundary. Validation also precedes deduplication:
-// another signature for the same hash can have a different winning outcome.
+// Admit validates the winning proof and checks lifetime before reserving a new slot.
 func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	if err := ValidateTicket(t); err != nil {
-		return err
+		return errors.Join(errInvalidWinningTicket, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -252,6 +253,26 @@ func (s *RedeemerDB) Admit(ctx context.Context, t *pm.SignedTicket) error {
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if s.snapshot == nil {
+		return eth.ErrObservationUnavailable
+	}
+	snapshot, ok := s.snapshot()
+	if !ok || snapshot.Validate() != nil {
+		return eth.ErrObservationUnavailable
+	}
+	if !snapshot.ValidTicketRound(t.CreationRound) {
+		return errInvalidTicketLifetime
+	}
+	deadline := snapshot.TicketRedemptionDeadline(t.CreationRound)
+	hash, ok := snapshot.TicketRoundHash(t.CreationRound)
+	switch {
+	case deadline == nil:
+		return eth.ErrObservationUnavailable
+	case t.ParamsExpirationBlock.Cmp(deadline) >= 0, ok && (hash == (common.Hash{}) || hash != t.CreationRoundBlockHash):
+		return errInvalidTicketLifetime
+	case !ok:
+		return eth.ErrObservationUnavailable
 	}
 	if err = s.capacity(ctx, tx, t.Recipient, 1); err != nil {
 		return err
@@ -346,8 +367,66 @@ func (s *RedeemerDB) delivery(ctx context.Context, t *pm.SignedTicket, phase str
 	return err
 }
 
-func (s *RedeemerDB) unsettledLiability(ctx context.Context, tx *sql.Tx, payer common.Address) (*big.Int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT w.face_value FROM ticket_state t JOIN winning_tickets w ON w.sig=t.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`, payer.Hex())
+// AvailableCollateral checks both funding limits against the same settlement watermark.
+func (s *RedeemerDB) AvailableCollateral(ctx context.Context, payer, recipient common.Address, funds pm.PayerFunds) (*big.Int, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var number sql.NullInt64
+	var hash sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT number,hash FROM (SELECT 1) LEFT JOIN collateral_watermark ON id=1").Scan(&number, &hash); err != nil {
+		return nil, err
+	}
+	if !coversCollateralWatermark(funds.Snapshot, number, hash) {
+		return nil, eth.ErrObservationUnavailable
+	}
+	collateral := new(big.Int).Add(funds.Deposit, funds.Reserve)
+	return availableCollateral(ctx, tx, payer, recipient, funds.Reserve, collateral)
+}
+
+func availableCollateral(ctx context.Context, tx *sql.Tx, payer, recipient common.Address, reserve, collateral *big.Int) (*big.Int, error) {
+	redeeming, err := unsettledLiability(ctx, tx, payer, recipient)
+	if err != nil {
+		return nil, err
+	}
+	payerPending, err := unsettledLiability(ctx, tx, payer, common.Address{})
+	if err != nil {
+		return nil, err
+	}
+	// Match go-livepeer's LocalSenderMonitor.maxFloat. A deposit at least
+	// three times the active redemption exposure preserves the reserve cap.
+	if new(big.Int).Sub(collateral, reserve).Cmp(new(big.Int).Mul(redeeming, big.NewInt(3))) >= 0 {
+		redeeming.SetInt64(0)
+	}
+	recipientAvailable := redeeming.Sub(reserve, redeeming)
+	payerAvailable := payerPending.Sub(collateral, payerPending)
+	if recipientAvailable.Cmp(payerAvailable) < 0 {
+		return recipientAvailable, nil
+	}
+	return payerAvailable, nil
+}
+
+// A recipient narrows the sum to active redemptions. The payer-wide sum
+// includes every unsettled win, including queued tickets.
+func unsettledLiability(ctx context.Context, tx *sql.Tx, payer, redeemingRecipient common.Address) (*big.Int, error) {
+	// Keep the payer index first so the in-flight check only visits this payer's tickets.
+	query := `SELECT w.face_value FROM winning_tickets w CROSS JOIN ticket_state t ON t.sig=w.sig WHERE w.payer_address=? AND w.redeemed_at IS NULL AND t.settled=0`
+	args := []any{payer.Hex()}
+	if redeemingRecipient != (common.Address{}) {
+		// A remote handoff may have succeeded despite a missing acknowledgment.
+		// A direct send can confirm after a retry marks it invalid.
+		query += ` AND w.recipient=? AND (
+ t.delivery IN ('sending','acknowledged') OR
+ (t.exposed=1 AND t.delivery IN ('retryable','held','rejected') AND EXISTS (SELECT 1 FROM redemption_binding WHERE destination!='chain')) OR EXISTS (
+ SELECT 1 FROM winning_tickets attempt JOIN redemption_transactions r ON r.sig=attempt.sig
+ WHERE attempt.ticket_hash=t.hash AND r.phase NOT IN ('confirmed','reverted','superseded')
+  AND (r.phase IN ('prepared','sending','broadcast','submitted','mined') OR r.broadcast_at IS NOT NULL OR r.acknowledged=1)
+ ))`
+		args = append(args, redeemingRecipient.Hex())
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

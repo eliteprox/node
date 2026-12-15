@@ -35,7 +35,7 @@ import (
 type paymentTestChain struct{}
 
 func (paymentTestChain) Snapshot(context.Context) (pm.ChainSnapshot, error) {
-	return pm.ChainSnapshot{Block: big.NewInt(50), Round: big.NewInt(5), CurrentRound: big.NewInt(5), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
+	return pm.ChainSnapshot{Block: big.NewInt(50), Round: big.NewInt(5), CurrentRound: big.NewInt(5), CurrentRoundStartBlock: new(big.Int), RoundLength: big.NewInt(1000), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
 }
 func (c paymentTestChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address) (pm.PayerFunds, error) {
 	snapshot, err := c.Snapshot(ctx)
@@ -80,6 +80,9 @@ func TestPaidFixedSessionWithRemoteSigner(t *testing.T) {
 	server := NewServer(registry, policy, policy, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer server.Close()
 	server.SetPayment(engine)
+	inventory := registry.Discovery()
+	require.Len(t, inventory, 1)
+	require.Equal(t, recipient.Address().Hex(), inventory[0].Orchestrator)
 	signerService, err := signer.NewService(payer)
 	require.NoError(t, err)
 	defer signerService.Close()
@@ -261,7 +264,7 @@ func pinnedPythonSDK(t *testing.T) (python, export, root string) {
 type advancingPaymentChain struct{ block atomic.Int64 }
 
 func (c *advancingPaymentChain) Snapshot(context.Context) (pm.ChainSnapshot, error) {
-	return pm.ChainSnapshot{Block: big.NewInt(c.block.Load()), Round: big.NewInt(5), CurrentRound: big.NewInt(5), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
+	return pm.ChainSnapshot{Block: big.NewInt(c.block.Load()), Round: big.NewInt(5), CurrentRound: big.NewInt(5), CurrentRoundStartBlock: new(big.Int), RoundLength: big.NewInt(1000), TicketValidityPeriod: big.NewInt(3), RoundHash: ethcommon.HexToHash("0x1234")}, nil
 }
 func (c *advancingPaymentChain) PayerFunds(ctx context.Context, _, _ ethcommon.Address) (pm.PayerFunds, error) {
 	snapshot, err := c.Snapshot(ctx)
@@ -269,6 +272,31 @@ func (c *advancingPaymentChain) PayerFunds(ctx context.Context, _, _ ethcommon.A
 }
 func (c *advancingPaymentChain) IsActiveAt(context.Context, ethcommon.Address, pm.ChainSnapshot) (bool, error) {
 	return true, nil
+}
+
+func TestRefreshPaymentReportsUnavailableRedemptionWindow(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	_, server := reviewServer(t, "http://127.0.0.1:1")
+	t.Cleanup(server.Close)
+	server.SetPayment(e)
+	info := issueRecipientParams(t, e, key)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	body, err := json.Marshal(map[string]string{"sender": payer.Hex(), "manifest_id": info.Auth.SessionID})
+	require.NoError(t, err)
+	refreshUnavailable := func() {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/refresh-payment", bytes.NewReader(body)))
+		require.Equal(t, http.StatusBadGateway, w.Code)
+		require.Contains(t, w.Body.String(), "payment challenge unavailable")
+	}
+	chain.snapshotErr = eth.ErrObservationUnavailable
+	refreshUnavailable()
+	chain.snapshotErr = nil
+	chain.block, chain.roundLength, chain.validity = 90, 130, 1
+	refreshUnavailable()
+	chain.block--
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment, "the refused refresh still observed expiry")
+	requireNoRecipientCredit(t, e, payer)
 }
 
 func TestPinnedPythonSustainedPaymentRefresh(t *testing.T) {
@@ -566,4 +594,93 @@ func TestAppIDReuseRejectsPreviousRegistrationQuotes(t *testing.T) {
 			require.Equal(t, "100", actual.Price.String())
 		})
 	}
+}
+
+func TestAdaptiveHTTPRejectionsAndRefresh(t *testing.T) {
+	legacy, chain, _, _ := newRecipientTestEngine(t)
+	payer := paymentTestKey(t)
+	engine, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, big.NewInt(760), TicketSizing{
+		PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 5,
+	})
+	require.NoError(t, err)
+	registry, server := reviewServer(t, "http://127.0.0.1:1")
+	t.Cleanup(server.Close)
+	registry.SetWeiPerUSD(big.NewRat(1, 1))
+	require.NoError(t, registry.AddStatic(StaticRunner{ID: "runner", App: "demo", Mode: "persistent",
+		RunnerURL: "http://127.0.0.1:1", Capacity: 1, PriceInfo: priceInfo{Price: "57600", Currency: "usd", Unit: "hour"}}))
+	server.SetPayment(engine)
+	sign, err := signer.NewService(payer)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sign.Close()) })
+	sign.SetPaymentChain(chain)
+	reserve := int64(1_000_000)
+	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+		funds.Reserve.SetInt64(reserve)
+		return funds, nil
+	}
+
+	const openingURL = "/apps/runner/session"
+	post := func(handler http.Handler, path string, status int, body any, headers map[string]string, result any) {
+		t.Helper()
+		var input io.Reader
+		if body != nil {
+			input = bytes.NewReader(mustJSON(t, body))
+		}
+		req := httptest.NewRequest(http.MethodPost, path, input)
+		for name, value := range headers {
+			req.Header.Set(name, value)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		require.Equal(t, status, w.Code, w.Body.String())
+		if result != nil {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), result))
+		}
+	}
+	type signedPayment struct {
+		Payment  string          `json:"payment"`
+		SegCreds string          `json:"segCreds"`
+		State    json.RawMessage `json:"state"`
+	}
+	signQuote := func(challenge Challenge, state json.RawMessage) signedPayment {
+		var signed signedPayment
+		post(sign, "/generate-live-payment", http.StatusOK, map[string]any{
+			"orchestrator": challenge.PaymentParams, "type": "live", "ManifestID": challenge.ManifestID, "state": state,
+		}, nil, &signed)
+		require.NotEmpty(t, signed.State)
+		return signed
+	}
+	submit := func(path string, payment signedPayment, status int) {
+		post(server, path, status, nil, map[string]string{"Livepeer-Payment": payment.Payment, "Livepeer-Segment": payment.SegCreds}, nil)
+	}
+	var challenge Challenge
+	post(server, openingURL, http.StatusPaymentRequired, nil, map[string]string{"Livepeer-Payer-Address": payer.Address().Hex()}, &challenge)
+	refresh := func() Challenge {
+		var fresh Challenge
+		post(server, "/refresh-payment", http.StatusOK,
+			map[string]string{"sender": payer.Address().Hex(), "manifest_id": challenge.ManifestID}, nil, &fresh)
+		return fresh
+	}
+
+	opening := signQuote(challenge, nil)
+	reserve = 0
+	submit(openingURL, opening, http.StatusBadRequest)
+	_, _, err = registry.PriceForSession("runner", challenge.ManifestID)
+	require.Error(t, err, "a rejected opening releases the reservation")
+
+	reserve = 1_000_000
+	submit(openingURL, opening, http.StatusOK)
+	topup := signQuote(refresh(), opening.State)
+	encoded, err := base64.StdEncoding.DecodeString(topup.Payment)
+	require.NoError(t, err)
+	tickets, err := wire.DecodePayment(encoded)
+	require.NoError(t, err)
+	require.Len(t, tickets.PayerParams, 1, "a top-up bills elapsed time at the metered cadence")
+	reserve = 0
+	submit(challenge.PaymentURL, topup, http.StatusBadRequest)
+	_, _, err = registry.PriceForSession("runner", challenge.ManifestID)
+	require.NoError(t, err, "a rejected top-up leaves the session active")
+
+	reserve = 1_000_000
+	submit(challenge.PaymentURL, signQuote(refresh(), opening.State), http.StatusOK)
 }

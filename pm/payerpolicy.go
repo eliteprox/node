@@ -26,7 +26,16 @@ func (p PayerPolicy) Validate() error {
 }
 
 func ValidatePayerFunds(info PayerFunds) error {
-	if info.Deposit == nil || info.Reserve == nil || info.WithdrawRound == nil || info.Snapshot.Round == nil || info.Deposit.Sign() <= 0 || info.Reserve.Sign() <= 0 {
+	if info.Reserve == nil || info.Reserve.Sign() <= 0 {
+		return errors.New("payer deposit or claimable reserve is unavailable")
+	}
+	return ValidatePayerDeposit(info)
+}
+
+// ValidatePayerDeposit checks the deposit and withdrawal window independently
+// of the recipient's reserve. Use it when reserve is checked at admission.
+func ValidatePayerDeposit(info PayerFunds) error {
+	if info.Deposit == nil || info.WithdrawRound == nil || info.Snapshot.Round == nil || info.Deposit.Sign() <= 0 {
 		return errors.New("payer deposit or claimable reserve is unavailable")
 	}
 	if info.WithdrawRound.Sign() != 0 && info.WithdrawRound.Cmp(new(big.Int).Add(info.Snapshot.Round, big.NewInt(1))) <= 0 {
@@ -42,7 +51,7 @@ func (p PayerPolicy) Check(params TicketParams, count int, funds PayerFunds) err
 	if err := ValidatePayerFunds(funds); err != nil {
 		return fmt.Errorf("%w: %v", ErrPayerUnavailable, err)
 	}
-	if params.FaceValue == nil || params.WinProb == nil || params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 || count < 1 || count > 100 {
+	if params.FaceValue == nil || params.WinProb == nil || params.FaceValue.Sign() <= 0 || params.WinProb.Sign() <= 0 || params.WinProb.Cmp(maxWinProb) >= 0 || count < 1 || count > MaxTicketBatchSize {
 		return errors.New("invalid ticket exposure")
 	}
 	ev := ticketEV(params.FaceValue, params.WinProb)

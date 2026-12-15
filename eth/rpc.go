@@ -268,6 +268,12 @@ func (r *RPC) PendingNonceAt(ctx context.Context, address ethcommon.Address) (ui
 	return nonce, safeRPCError(err)
 }
 
+// NonceAt is the account's latest confirmed nonce; PendingNonceAt also counts the pool.
+func (r *RPC) NonceAt(ctx context.Context, address ethcommon.Address) (uint64, error) {
+	nonce, err := r.ethereum.NonceAt(ctx, address, nil)
+	return nonce, safeRPCError(err)
+}
+
 func (r *RPC) TransactionReceipt(ctx context.Context, hash ethcommon.Hash) (*types.Receipt, error) {
 	// Geth leaves Status unchanged when omitted/null; seed an invalid value.
 	receipt := &types.Receipt{Status: 2}
@@ -281,6 +287,15 @@ func (r *RPC) TransactionReceipt(ctx context.Context, hash ethcommon.Hash) (*typ
 		return nil, errors.New("invalid transaction receipt")
 	}
 	return receipt, nil
+}
+
+// TransactionKnown checks the pool by hash when a pending nonce read is stale.
+func (r *RPC) TransactionKnown(ctx context.Context, hash ethcommon.Hash) (bool, error) {
+	_, _, err := r.ethereum.TransactionByHash(ctx, hash)
+	if errors.Is(err, ethereum.NotFound) {
+		return false, nil
+	}
+	return err == nil, safeRPCError(err)
 }
 
 // miniHeader retains the RPC hash and Arbitrum's L1 clock, which geth's Header
