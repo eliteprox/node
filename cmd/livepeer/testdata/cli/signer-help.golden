@@ -28,6 +28,9 @@ Flags:
       --deposit-multiplier int                           Maximum face value is deposit divided by this value (env: LIVEPEER_SIGNER_DEPOSIT_MULTIPLIER) (default 1)
       --max-hourly-price string                          Maximum live price in USD per hour (env: LIVEPEER_SIGNER_MAX_HOURLY_PRICE, required)
       --max-fixed-price string                           Maximum fixed request price in USD (env: LIVEPEER_SIGNER_MAX_FIXED_PRICE, required)
+      --max-input-token-price string                     Maximum input token price in USD per million tokens (env: LIVEPEER_SIGNER_MAX_INPUT_TOKEN_PRICE)
+      --max-output-token-price string                    Maximum output token price in USD per million tokens (env: LIVEPEER_SIGNER_MAX_OUTPUT_TOKEN_PRICE)
+      --max-token-payment string                         Maximum USD in one signed token payment (env: LIVEPEER_SIGNER_MAX_TOKEN_PAYMENT)
   -w, --wei-per-usd string                               Fixed wei per USD conversion, mostly for testing (env: LIVEPEER_SIGNER_WEI_PER_USD)
   -e, --eth-usd-feed string                              ETH/USD oracle address (env: LIVEPEER_SIGNER_ETH_USD_FEED)
       --eth-usd-max-age duration                         Maximum age of the ETH/USD oracle observation (env: LIVEPEER_SIGNER_ETH_USD_MAX_AGE) (default 2h0m0s)
@@ -45,6 +48,7 @@ Flags:
       --orchestrator-webhook-file string                  (env: LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_FILE)
       --orchestrator-webhook-headers-file string          (env: LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_HEADERS_FILE)
       --orchestrator-webhook-refresh-interval duration   Orchestrator webhook refresh interval; must be positive when enabled (env: LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_REFRESH_INTERVAL) (default 5m0s)
+      --funding-token-file string                        Owner-only file containing the funding bearer token (env: LIVEPEER_SIGNER_FUNDING_TOKEN_FILE)
       --external-signer string                           URL of a Web3Signer-compatible service that signs for account, replacing the keystore (env: LIVEPEER_SIGNER_EXTERNAL_SIGNER)
       --external-signer-timeout duration                 Maximum time for each external signer request (env: LIVEPEER_SIGNER_EXTERNAL_SIGNER_TIMEOUT) (default 10s)
   -h, --help[=true|false]                                help for livepeer-signer
@@ -61,3 +65,4 @@ Environment Variables:
   LIVEPEER_SIGNER_KEYSTORE_PASSWORD             Keystore decryption password
   LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK
   LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_HEADERS
+  LIVEPEER_SIGNER_FUNDING_TOKEN                 Bearer token for TicketBroker funding routes; unset disables them

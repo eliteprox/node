@@ -56,6 +56,7 @@ Flags:
       --heartbeat-ttl duration             Runner heartbeat expiry (env: LIVEPEER_ORCHESTRATOR_HEARTBEAT_TTL) (default 30s)
       --drain-timeout duration             Maximum app drain time after withdrawal, from 0 to 12h; zero ends work immediately (env: LIVEPEER_ORCHESTRATOR_DRAIN_TIMEOUT) (default 12h0m0s)
       --session-idle-timeout duration      Idle time before releasing a persistent session (0 disables expiry) (env: LIVEPEER_ORCHESTRATOR_SESSION_IDLE_TIMEOUT) (default 30s)
+      --token-payment-grace duration       How long a token stream waits for a top-up before it stops (env: LIVEPEER_ORCHESTRATOR_TOKEN_PAYMENT_GRACE) (default 10s)
       --print-config[=true|false]          Print audited redacted TOML configuration
       --external-signer string             URL of a Web3Signer-compatible service that signs for account, replacing the keystore (env: LIVEPEER_ORCHESTRATOR_EXTERNAL_SIGNER)
       --external-signer-timeout duration   Maximum time for each external signer request (env: LIVEPEER_ORCHESTRATOR_EXTERNAL_SIGNER_TIMEOUT) (default 10s)

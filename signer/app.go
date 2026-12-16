@@ -67,6 +67,8 @@ type Params struct {
 	OrchestratorWebhookHeaders         Headers       `name:"orchestrator-webhook-headers" optional:"true" secret:"true"`
 	OrchestratorWebhookHeadersFile     string        `basepath:"source" name:"orchestrator-webhook-headers-file" secretfor:"OrchestratorWebhookHeaders"`
 	OrchestratorWebhookRefreshInterval time.Duration `name:"orchestrator-webhook-refresh-interval" default:"5m" descr:"Orchestrator webhook refresh interval; must be positive when enabled"`
+	FundingToken                       *string       `name:"funding-token" optional:"true" secret:"true" descr:"Bearer token for TicketBroker funding routes; unset disables them"`
+	FundingTokenFile                   string        `basepath:"source" name:"funding-token-file" secretfor:"FundingToken" descr:"Owner-only file containing the funding bearer token"`
 
 	nodeconfig.SigningSettings
 }
@@ -227,6 +229,12 @@ func serve(parent context.Context, p Params) error {
 		if err := service.SetAuthWebhook(p.AuthWebhook, p.AuthWebhookHeaders); err != nil {
 			return err
 		}
+	}
+	if p.FundingToken != nil && *p.FundingToken != "" {
+		if p.ChainID == nil || *p.ChainID == 0 {
+			return errors.New("ticket funding requires --chain-id (or LIVEPEER_SIGNER_CHAIN_ID)")
+		}
+		service.EnableTicketFunding(*p.FundingToken, chainTicketFunder{key: key, contracts: contracts, chainID: new(big.Int).SetUint64(*p.ChainID)})
 	}
 	if err := service.SetDiscoveryPolling(p.DiscoveryRefreshInterval, p.DiscoveryMaxFailedRefreshes); err != nil {
 		return err

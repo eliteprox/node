@@ -68,6 +68,8 @@ type Service struct {
 	pricePolicy       *pricePolicy
 	events            signedTicketSink
 	slots             chan struct{}
+	fundingToken      string
+	funder            ticketFunder
 }
 
 func (s *Service) SetPaymentChain(chain pm.PayerChain) { s.paymentChain = chain }
@@ -179,7 +181,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	_, pattern := s.mux.Handler(r)
 	observability.Operation(r, pattern)
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	timeout := 30 * time.Second
+	if r.Method == http.MethodPost && r.URL.Path == "/ticketbroker/fund" {
+		timeout = ticketFundingTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	control := http.NewResponseController(w)
 	_ = control.SetReadDeadline(time.Now().Add(5 * time.Second))

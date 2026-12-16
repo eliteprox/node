@@ -54,6 +54,21 @@ The signer API listens on `127.0.0.1:8937` by default; set `Listen` to change
 that address. Keep it on a private network or behind an authenticated proxy,
 and configure TLS termination at the proxy.
 
+## Fund tickets over HTTP
+
+Set `FundingTokenFile` to let another service fund the signer's TicketBroker
+balance. It also requires `ChainID`, which `Network` sets. Without a token these
+routes do not exist.
+Each request needs `Authorization: Bearer <token>`:
+
+- `GET /account` returns the signer's address.
+- `GET /ticketbroker` returns its deposit, reserve, and withdrawal round, in wei.
+- `POST /ticketbroker/fund` with `{"depositWei":"1","reserveWei":"1"}` sends
+  `fundDepositAndReserve` from the signer's account and waits for the receipt.
+
+The token can move all of the account's ETH into TicketBroker, so keep it as
+private as the signing credentials.
+
 ## Configure discovery
 
 Set `Orchestrators` (`--orchestrators`) to orchestrator or standalone
