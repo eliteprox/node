@@ -187,7 +187,7 @@ func seedBusyQueue(t *testing.T, p Params) {
 	for nonce := uint32(1); nonce <= 3; nonce++ {
 		random := new(big.Int).SetUint64(uint64(nonce))
 		ticket := &pm.SignedTicket{Ticket: &pm.Ticket{PayerAddress: payer.Address(), Recipient: common.HexToAddress("0x5678"), FaceValue: big.NewInt(1e12), WinProb: new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)), TicketNonce: nonce, RecipientRandHash: crypto.Keccak256Hash(common.LeftPadBytes(random.Bytes(), 32)), CreationRound: 1, CreationRoundBlockHash: common.HexToHash("0x1"), ParamsExpirationBlock: big.NewInt(10)}, RecipientRand: random}
-		ticket.Sig, err = payer.SignMessage(ticket.Hash().Bytes())
+		ticket.Sig, err = payer.SignMessage(t.Context(), ticket.Hash().Bytes())
 		require.NoError(t, err)
 		require.NoError(t, store.StoreWinningTicket(ticket))
 	}
@@ -499,7 +499,7 @@ func TestAuthorizationAndQueuedRedemption(t *testing.T) {
 		}
 		ticket, err := input.SignedTicket()
 		require.NoError(t, err)
-		input.Signature, err = key.SignMessage(ticket.Hash().Bytes())
+		input.Signature, err = key.SignMessage(t.Context(), ticket.Hash().Bytes())
 		require.NoError(t, err)
 		f.Tickets[ticket.Hash()], f.Finalized = ticket.RecipientRandHash, false
 		decision, calls := 409, 0

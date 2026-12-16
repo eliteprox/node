@@ -25,7 +25,7 @@ func TestOpenKeystorePreservesPasswordAndSigningIdentity(t *testing.T) {
 	require.Equal(t, crypto.PubkeyToAddress(private.PublicKey), key.Address())
 	message := []byte("keystore account identity")
 	for _, sign := range []func() ([]byte, error){
-		func() ([]byte, error) { return key.SignMessage(message) },
+		func() ([]byte, error) { return key.SignMessage(t.Context(), message) },
 		func() ([]byte, error) { return key.SignHash(accounts.TextHash(message)) },
 	} {
 		sig, err := sign()

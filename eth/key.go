@@ -1,6 +1,7 @@
 package eth
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
@@ -18,20 +19,16 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 )
 
 // Key is a local Ethereum signer. The key material never crosses the JSON-RPC
 // boundary and is not included in command output or errors.
 type Key struct{ private *ecdsa.PrivateKey }
 
-// SignTx adapts the local key to the ported go-livepeer transaction signer.
-func (k *Key) SignTx(tx *types.Transaction) (*types.Transaction, error) {
-	return k.SignTxForChain(tx, tx.ChainId())
-}
-
-// SignTxForChain retains upstream accountManager's chain binding when an
+// SignTransaction retains upstream accountManager's chain binding when an
 // unsigned legacy replacement does not yet encode its original chain ID.
-func (k *Key) SignTxForChain(tx *types.Transaction, chainID *big.Int) (*types.Transaction, error) {
+func (k *Key) SignTransaction(_ context.Context, tx *types.Transaction, chainID *big.Int) (*types.Transaction, error) {
 	return types.SignTx(tx, types.LatestSignerForChainID(chainID), k.private)
 }
 
@@ -268,8 +265,16 @@ func (k *Key) Address() ethcommon.Address { return crypto.PubkeyToAddress(k.priv
 
 // Ethereum message signing and the 27/28 convention follow Yondon Fu's
 // go-livepeer/eth/accountmanager.go (3b52399fc7b9177460864207a68eb9f3d2f4ee57).
-func (k *Key) SignMessage(message []byte) ([]byte, error) {
+func (k *Key) SignMessage(_ context.Context, message []byte) ([]byte, error) {
 	return k.SignHash(accounts.TextHash(message))
+}
+
+func (k *Key) SignTypedData(_ context.Context, data apitypes.TypedData) ([]byte, error) {
+	hash, err := TypedDataHash(data)
+	if err != nil {
+		return nil, err
+	}
+	return k.SignHash(hash)
 }
 
 // Hash signing follows Yondon Fu's go-livepeer/eth/accountmanager.go signHash

@@ -67,7 +67,7 @@ func TestLocalSigning(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "input")
 		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
 		var out bytes.Buffer
-		require.Error(t, signFile(OperatorParams{KeystoreFile: keyPath, KeystorePasswordFile: passwordPath}, DisplayOptions{Output: "json"}, &out, path, true))
+		require.Error(t, signFile(t.Context(), OperatorParams{KeystoreFile: keyPath, KeystorePasswordFile: passwordPath}, DisplayOptions{Output: "json"}, &out, path, true))
 		require.Empty(t, out.String())
 	}
 	path := filepath.Join(t.TempDir(), "message")
@@ -76,14 +76,14 @@ func TestLocalSigning(t *testing.T) {
 	wrongKey, err := crypto.HexToECDSA(strings.Repeat("0", 63) + "2")
 	require.NoError(t, err)
 	wrong := crypto.PubkeyToAddress(wrongKey.PublicKey)
-	require.ErrorContains(t, signFile(OperatorParams{KeystoreFile: keyPath, KeystorePasswordFile: passwordPath, Account: &wrong}, DisplayOptions{}, &out, path, false), "configured account address does not match")
+	require.ErrorContains(t, signFile(t.Context(), OperatorParams{KeystoreFile: keyPath, KeystorePasswordFile: passwordPath, Account: &wrong}, DisplayOptions{}, &out, path, false), "configured account address does not match")
 	// JSON integer literals above 2^53 must retain their exact value.
 	first := `{"types":{"EIP712Domain":[{"name":"name","type":"string"}],"Value":[{"name":"n","type":"uint256"}]},"primaryType":"Value","domain":{"name":"Numbers"},"message":{"n":9007199254740993}}`
 	hashes := []string{}
 	for _, data := range []string{first, strings.Replace(first, "9007199254740993", `"9007199254740993"`, 1)} {
 		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
 		out.Reset()
-		require.NoError(t, signFile(OperatorParams{KeystoreFile: keyPath, KeystorePasswordFile: passwordPath}, DisplayOptions{Output: "json"}, &out, path, true))
+		require.NoError(t, signFile(t.Context(), OperatorParams{KeystoreFile: keyPath, KeystorePasswordFile: passwordPath}, DisplayOptions{Output: "json"}, &out, path, true))
 		var result map[string]any
 		require.NoError(t, json.Unmarshal(out.Bytes(), &result))
 		hashes = append(hashes, result["hash"].(string))
@@ -93,7 +93,7 @@ func TestLocalSigning(t *testing.T) {
 
 func TestEmptyEIP712Domain(t *testing.T) {
 	data := apitypes.TypedData{Types: apitypes.Types{"EIP712Domain": {}, "Value": {{Name: "n", Type: "uint256"}}}, PrimaryType: "Value", Message: map[string]any{"n": big.NewInt(7)}}
-	hash, err := typedDataHash(data)
+	hash, err := eth.TypedDataHash(data)
 	require.NoError(t, err)
 	domain := crypto.Keccak256(crypto.Keccak256([]byte("EIP712Domain()")))
 	message := crypto.Keccak256(crypto.Keccak256([]byte("Value(uint256 n)")), common.LeftPadBytes(big.NewInt(7).Bytes(), 32))

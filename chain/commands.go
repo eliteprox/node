@@ -48,7 +48,7 @@ func executeActions(ctx context.Context, operator OperatorParams, display Displa
 	if err != nil {
 		return fmt.Errorf("select chain account (set --account or check --keystore-file and --data-dir): %w", err)
 	}
-	var key *eth.Key
+	var key eth.Signer
 	if tx.Submit {
 		key, err = eth.OpenAccount(operator.KeystoreDir(), operator.KeystoreFile, operator.KeystorePassword, operator.KeystorePasswordFile, &from)
 		if err != nil {
@@ -154,7 +154,7 @@ func executeActions(ctx context.Context, operator OperatorParams, display Displa
 	return nil
 }
 
-func submitPlan(ctx context.Context, tx TransactionOptions, display DisplayOptions, out io.Writer, contracts *eth.Contracts, key *eth.Key, chainID *big.Int, plan eth.TransactionPlan, result map[string]any) ([]ethcommon.Hash, error) {
+func submitPlan(ctx context.Context, tx TransactionOptions, display DisplayOptions, out io.Writer, contracts *eth.Contracts, key eth.Signer, chainID *big.Int, plan eth.TransactionPlan, result map[string]any) ([]ethcommon.Hash, error) {
 	signed, err := contracts.Prepare(ctx, plan, key, chainID)
 	if err != nil {
 		return nil, err

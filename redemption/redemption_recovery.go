@@ -30,7 +30,7 @@ var errReplacementDeferred = errors.New("redemption replacement deferred")
 type redemptionRecovery struct {
 	store         *RedeemerDB
 	chain         eth.PaymentChain
-	key           *eth.Key
+	key           eth.Signer
 	nonces        *eth.NonceManager
 	manager       *eth.TransactionManager
 	mu            sync.Mutex
@@ -41,7 +41,7 @@ type redemptionRecovery struct {
 	stopParent    func() bool
 }
 
-func (s *RedeemerDB) recoveryFor(ctx context.Context, chain eth.PaymentChain, key *eth.Key, options RedemptionOptions) (*redemptionRecovery, error) {
+func (s *RedeemerDB) recoveryFor(ctx context.Context, chain eth.PaymentChain, key eth.Signer, options RedemptionOptions) (*redemptionRecovery, error) {
 	s.recoveryMu.Lock()
 	defer s.recoveryMu.Unlock()
 	if s.recovery != nil {

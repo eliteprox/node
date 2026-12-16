@@ -66,7 +66,7 @@ type stubTransactionSigner struct {
 	err error
 }
 
-func (sig *stubTransactionSigner) SignTx(tx *types.Transaction) (*types.Transaction, error) {
+func (sig *stubTransactionSigner) SignTransaction(_ context.Context, tx *types.Transaction, _ *big.Int) (*types.Transaction, error) {
 	if sig.err != nil {
 		return nil, sig.err
 	}
@@ -343,7 +343,7 @@ func TestLegacyReplacementRetainsSignerChain(t *testing.T) {
 	path, password := test.WriteFixedKeystore(t)
 	key, err := OpenKeystoreFile(path, password)
 	require.NoError(t, err)
-	original, err := key.SignTxForChain(types.NewTx(&types.LegacyTx{Nonce: 7, GasPrice: big.NewInt(100), Gas: 21000, To: new(common.Address)}), big.NewInt(42161))
+	original, err := key.SignTransaction(t.Context(), types.NewTx(&types.LegacyTx{Nonce: 7, GasPrice: big.NewInt(100), Gas: 21000, To: new(common.Address)}), big.NewInt(42161))
 	require.NoError(t, err)
 	backend := &stubTransactionSenderReader{pending: true, err: map[string]error{}}
 	tm := NewTransactionManager(backend, &testFeeMonitor{}, key, time.Second, 1)

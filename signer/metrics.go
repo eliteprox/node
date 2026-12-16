@@ -47,8 +47,8 @@ func (s *Service) collectMetrics(emit observability.Emit) {
 	}
 }
 
-func (s *Service) signMessage(kind string, data []byte) ([]byte, error) {
-	sig, err := s.key.SignMessage(data)
+func (s *Service) signMessage(ctx context.Context, kind string, data []byte) ([]byte, error) {
+	sig, err := s.key.SignMessage(ctx, data)
 	s.metrics.Add("signer_sign_operations_total", 1, observability.Labels{"kind": kind, "outcome": observability.ErrorKind(err)})
 	return sig, err
 }

@@ -391,7 +391,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	var redemptionWorker *redemption.Worker
 	var paymentChain eth.PaymentChain
 	var observedChain eth.PaymentChain
-	var redeemerKey *eth.Key
+	var redeemerKey eth.Signer
 	var paymentChainID *big.Int
 	if p.paymentsRequested() {
 		registry.SetWeiPerUSD(p.WeiPerUSD)

@@ -241,7 +241,7 @@ func TestBroadcastPolicy(t *testing.T) {
 	id := big.NewInt(1)
 	policy := broadcastPolicy(contracts, id)
 	sign := func(to common.Address, data []byte, chainID *big.Int) *types.Transaction {
-		tx, err := key.SignTxForChain(types.NewTx(&types.DynamicFeeTx{ChainID: chainID, To: &to, Data: data, Gas: 21000, GasFeeCap: big.NewInt(1), GasTipCap: big.NewInt(1)}), chainID)
+		tx, err := key.SignTransaction(t.Context(), types.NewTx(&types.DynamicFeeTx{ChainID: chainID, To: &to, Data: data, Gas: 21000, GasFeeCap: big.NewInt(1), GasTipCap: big.NewInt(1)}), chainID)
 		require.NoError(t, err)
 		return tx
 	}
