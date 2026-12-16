@@ -183,7 +183,7 @@ func (p draftPayment) Sign(ctx context.Context, signer pm.TicketSigner, metrics 
 	message := p.payment
 	message.PayerParams = make([]wire.TicketPayerParams, 0, len(p.batch.PayerParams))
 	for _, ticket := range p.batch.Tickets() {
-		sig, err := signer.SignMessage(ticket.Hash().Bytes())
+		sig, err := signer.SignMessage(ctx, ticket.Hash().Bytes())
 		metrics.Add("signer_sign_operations_total", 1, observability.Labels{"kind": "ticket", "outcome": observability.ErrorKind(err)})
 		if err != nil {
 			slog.With("component", "signer", "event", "payment", "operation", "payment").ErrorContext(ctx, "signer ticket batch generation failed", "outcome", "error", "error_kind", observability.ErrorKind(err))
@@ -193,7 +193,7 @@ func (p draftPayment) Sign(ctx context.Context, signer pm.TicketSigner, metrics 
 	}
 	flatten := append(slices.Clone(p.segment.ManifestID), make([]byte, 32)...)
 	flatten = append(flatten, p.segment.Hash...)
-	sig, err := signer.SignMessage(crypto.Keccak256(flatten))
+	sig, err := signer.SignMessage(ctx, crypto.Keccak256(flatten))
 	metrics.Add("signer_sign_operations_total", 1, observability.Labels{"kind": "segment", "outcome": observability.ErrorKind(err)})
 	if err != nil {
 		slog.With("component", "signer", "event", "payment", "operation", "payment").ErrorContext(ctx, "signer segment credential signing failed", "outcome", "error", "error_kind", observability.ErrorKind(err))

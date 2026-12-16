@@ -92,7 +92,7 @@ func signingCommand[T any](root *RootParams, use, short string, path func(T) str
 		if root.PrintConfig {
 			return root.OperatorParams.printConfig(cmd.OutOrStdout())
 		}
-		return signFile(root.OperatorParams, root.DisplayOptions, cmd.OutOrStdout(), path(*p), typed)
+		return signFile(cmd.Context(), root.OperatorParams, root.DisplayOptions, cmd.OutOrStdout(), path(*p), typed)
 	}})
 }
 

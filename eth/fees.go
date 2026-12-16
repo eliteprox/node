@@ -112,7 +112,7 @@ func bumpFee(value *big.Int) *big.Int {
 	return bumped
 }
 
-func (c *Contracts) replacement(ctx context.Context, previous SignedTransaction, key *Key) (SignedTransaction, TransactionPlan, error) {
+func (c *Contracts) replacement(ctx context.Context, previous SignedTransaction, key Signer) (SignedTransaction, TransactionPlan, error) {
 	var old types.Transaction
 	if err := old.UnmarshalBinary(previous.Raw); err != nil || old.Hash() != previous.Hash || old.Nonce() != previous.Nonce || old.To() == nil || old.Type() != types.DynamicFeeTxType {
 		return SignedTransaction{}, TransactionPlan{}, errors.New("invalid replacement identity")
@@ -146,7 +146,7 @@ func (c *Contracts) replacement(ctx context.Context, previous SignedTransaction,
 		return SignedTransaction{}, TransactionPlan{}, err
 	}
 	tx := types.NewTx(&types.DynamicFeeTx{ChainID: old.ChainId(), Nonce: old.Nonce(), To: old.To(), Value: old.Value(), Data: old.Data(), Gas: old.Gas(), GasFeeCap: fee, GasTipCap: tip, AccessList: old.AccessList()})
-	signed, err := types.SignTx(tx, types.LatestSignerForChainID(old.ChainId()), key.private)
+	signed, err := key.SignTransaction(ctx, tx, old.ChainId())
 	if err != nil {
 		return SignedTransaction{}, TransactionPlan{}, err
 	}
@@ -160,7 +160,7 @@ func (c *Contracts) replacement(ctx context.Context, previous SignedTransaction,
 
 // PrepareReplacement signs a fresh plan on the unresolved transaction's nonce
 // with fees sufficient to replace it if another RPC node still holds it.
-func (c *Contracts) PrepareReplacement(ctx context.Context, previous SignedTransaction, plan TransactionPlan, key *Key, chainID *big.Int) (SignedTransaction, error) {
+func (c *Contracts) PrepareReplacement(ctx context.Context, previous SignedTransaction, plan TransactionPlan, key Signer, chainID *big.Int) (SignedTransaction, error) {
 	_, bumped, err := c.replacement(ctx, previous, key)
 	if err != nil {
 		return SignedTransaction{}, err
@@ -172,7 +172,7 @@ func (c *Contracts) PrepareReplacement(ctx context.Context, previous SignedTrans
 // WaitConfirmation retains the signed identity and watches every attempt. The
 // callback runs before each replacement broadcast, allowing callers to report
 // its hash and resolved fees even if a send has an uncertain outcome.
-func (c *Contracts) WaitConfirmation(ctx context.Context, first SignedTransaction, key *Key, options WaitOptions, beforeBroadcast func(SignedTransaction, TransactionPlan) error) (Confirmation, error) {
+func (c *Contracts) WaitConfirmation(ctx context.Context, first SignedTransaction, key Signer, options WaitOptions, beforeBroadcast func(SignedTransaction, TransactionPlan) error) (Confirmation, error) {
 	result := Confirmation{Attempts: append([]common.Hash(nil), options.PriorAttempts...)}
 	if len(result.Attempts) == 0 || result.Attempts[len(result.Attempts)-1] != first.Hash {
 		result.Attempts = append(result.Attempts, first.Hash)

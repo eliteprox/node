@@ -116,6 +116,64 @@ func TestSignerKeystoreSourcesFailBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestSignerExternalSignerNeedsNoKeystore(t *testing.T) {
+	service := test.NewExternalSigner(t)
+	service.SetDown(true)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LIVEPEER_SIGNER_RPC_URL", "http://127.0.0.1:1")
+	run := func(args ...string) error {
+		root := Root(io.Discard, io.Discard)
+		root.SetArgs(append([]string{"--config=", "--max-hourly-price", "36", "--max-fixed-price", "1"}, args...))
+		return root.Execute()
+	}
+	require.ErrorContains(t, run(), "keystore-password")
+	endpoint := []string{"--external-signer", service.URL.String()}
+	require.ErrorContains(t, run(endpoint...), "requires --account")
+	endpoint = append(endpoint, "--account", service.Address.Hex())
+	require.ErrorContains(t, run(append(endpoint, "--external-signer-timeout", "0s")...), "timeout must be positive")
+	require.ErrorContains(t, run(append(endpoint, "--keystore-file", "key.json")...), "cannot be combined")
+	require.ErrorContains(t, run(endpoint...), "external signer returned HTTP 503")
+	require.Equal(t, 1, service.Calls("eth_accounts"), "only the valid configuration reaches the signer")
+}
+
+func TestSignerReadinessFollowsExternalSigner(t *testing.T) {
+	service := test.NewExternalSigner(t)
+	rpc := test.NewChainRPC(t)
+	rpc.Update(func(s *test.ChainState) { s.ChainID, s.Payer, s.Deposit, s.Reserve = 1, service.Address, 1000, 1000 })
+	p := validParams(t)
+	p.KeystoreFile, p.KeystorePasswordFile, p.Orchestrators = "", "", nil
+	p.ExternalSigner.Value, p.ExternalSignerTimeout, p.Account = service.URL, time.Second, &service.Address
+	p.RPCURL, p.Controller = testURL(t, rpc.URL), rpc.Controller
+	p.Listen, p.MetricsListen = freeBind(t), freeBind(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, p) }()
+	defer func() { cancel(); require.NoError(t, <-done) }()
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	status := func() int {
+		response, err := client.Get("http://" + p.MetricsListen.String() + "/readyz")
+		if err != nil {
+			return 0
+		}
+		defer response.Body.Close()
+		return response.StatusCode
+	}
+	require.Eventually(t, func() bool { return status() == http.StatusOK }, 3*time.Second, 10*time.Millisecond)
+	service.SetDown(true)
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	service.SetDown(false)
+	require.Equal(t, http.StatusOK, status())
+}
+
+func freeBind(t *testing.T) boa.HTTPBind {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := l.Addr().(*net.TCPAddr).AddrPort()
+	require.NoError(t, l.Close())
+	return boa.HTTPBind{AddrPort: address}
+}
+
 func TestSignerLoadsConfigAndSecretFiles(t *testing.T) {
 	for _, ext := range []string{".toml", ".json"} {
 		t.Run(ext, func(t *testing.T) {
@@ -328,14 +386,7 @@ func TestSignerReadiness(t *testing.T) {
 			p.OrchestratorWebhook = testURL(t, webhook.URL)
 			p.OrchestratorWebhookRefreshInterval = time.Hour
 			p.DiscoveryGrants = []string{"127.0.0.1"}
-			free := func() boa.HTTPBind {
-				l, err := net.Listen("tcp", "127.0.0.1:0")
-				require.NoError(t, err)
-				address := l.Addr().(*net.TCPAddr).AddrPort()
-				require.NoError(t, l.Close())
-				return boa.HTTPBind{AddrPort: address}
-			}
-			p.Listen, p.MetricsListen = free(), free()
+			p.Listen, p.MetricsListen = freeBind(t), freeBind(t)
 			var outbox *eventOutbox
 			if fixedRate {
 				eventBytes, err := json.Marshal(testEvent())

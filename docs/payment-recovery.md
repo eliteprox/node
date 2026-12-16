@@ -122,6 +122,10 @@ unfinalized inclusions and reorgs retain uncertainty and liability. Each ticket
 counts once even when it has several signed transactions. Previously exposed
 recipient randomness stays closed to new payments throughout retries.
 
+While an external signer is unavailable, unsent tickets stay queued without using
+a nonce. A submitted redemption stays `submitted` and under observation; its fee
+replacement is signed at the same nonce once the signer answers again.
+
 `RedeemerTxTimeout` (`--redeemer-tx-timeout`) defaults to five minutes per
 inclusion attempt. `RedeemerMaxTxReplacements` (`--redeemer-max-tx-replacements`)
 defaults to one; zero disables replacements. Replacements retain the nonce and

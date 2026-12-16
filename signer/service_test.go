@@ -423,7 +423,7 @@ type failingPaymentSigner struct {
 	before func()
 }
 
-func (s *failingPaymentSigner) SignMessage(message []byte) ([]byte, error) {
+func (s *failingPaymentSigner) SignMessage(ctx context.Context, message []byte) ([]byte, error) {
 	if s.before != nil {
 		s.before()
 		s.before = nil
@@ -431,7 +431,7 @@ func (s *failingPaymentSigner) SignMessage(message []byte) ([]byte, error) {
 	if int(s.calls.Add(1)) == s.failAt {
 		return nil, errors.New("key /private/keys/signer.json: private-signing-detail")
 	}
-	return s.TicketSigner.SignMessage(message)
+	return s.TicketSigner.SignMessage(ctx, message)
 }
 
 func TestPaidRequestInvalidatedSigning(t *testing.T) {

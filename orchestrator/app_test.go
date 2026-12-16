@@ -647,6 +647,24 @@ func paymentKeystoreParams(t *testing.T, endpoint string) Params {
 	}
 }
 
+func TestPaymentExternalSignerConfiguration(t *testing.T) {
+	service := test.NewExternalSigner(t)
+	signing := nodeconfig.SigningSettings{ExternalSigner: boa.Text[*url.URL]{Value: service.URL}, ExternalSignerTimeout: time.Second}
+	require.ErrorContains(t, (Params{BootstrapSecret: "test", SigningSettings: signing}).Validate(), "on-chain payment requires", "an external signer alone requests paid mode")
+	p := paymentKeystoreParams(t, "http://127.0.0.1:1")
+	p.MaxPendingTickets, p.MaxTicketsPerRecipient = 1, 1
+	require.ErrorContains(t, p.Validate(), "--external-signer")
+	p.SigningSettings = signing
+	require.ErrorContains(t, p.Validate(), "requires --account")
+	p.Account = &service.Address
+	require.NoError(t, p.Validate())
+	service.SetDown(true)
+	require.ErrorContains(t, Serve(t.Context(), p, io.Discard), "external signer returned HTTP 503")
+	require.NoFileExists(t, p.RedeemerDB)
+	p.Account, p.RedeemerURL, p.OrchestratorAddress = nil, mustURL(t, "http://127.0.0.1:8941"), &service.Address
+	require.ErrorContains(t, p.Validate(), "remote redemption does not use local wallet")
+}
+
 func TestPaymentKeystoreFailuresBeforeStartup(t *testing.T) {
 	t.Setenv("LIVEPEER_ORCHESTRATOR_NETWORK", "test")
 	path, passwordPath := test.WriteKeystore(t, nil)

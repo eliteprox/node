@@ -79,7 +79,7 @@ func TestReceiptSweepRevisitsHistoryDuringAppends(t *testing.T) {
 						bump := func(n *big.Int) *big.Int {
 							return new(big.Int).Add(new(big.Int).Div(new(big.Int).Mul(n, big.NewInt(112)), big.NewInt(100)), big.NewInt(1))
 						}
-						next, err = key.SignTxForChain(types.NewTx(&types.DynamicFeeTx{ChainID: previous.ChainId(), Nonce: previous.Nonce(), Gas: previous.Gas(), GasFeeCap: bump(previous.GasFeeCap()), GasTipCap: bump(previous.GasTipCap()), To: previous.To(), Data: previous.Data(), Value: previous.Value()}), big.NewInt(1))
+						next, err = key.SignTransaction(t.Context(), types.NewTx(&types.DynamicFeeTx{ChainID: previous.ChainId(), Nonce: previous.Nonce(), Gas: previous.Gas(), GasFeeCap: bump(previous.GasFeeCap()), GasTipCap: bump(previous.GasTipCap()), To: previous.To(), Data: previous.Data(), Value: previous.Value()}), big.NewInt(1))
 						require.NoError(t, err)
 					}
 					identity, err := signedIdentity(next)

@@ -68,7 +68,7 @@ func bindRecoveryStore(t *testing.T, s *RedeemerDB, c eth.PaymentChain) {
 	require.NoError(t, s.Bind(t.Context(), Binding{ChainID: "1", Controller: c.Contracts.Controller, Role: "orchestrator", Destination: "chain"}, DefaultLimits, c))
 }
 
-func recoveryWorker(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k *eth.Key, options ...RedemptionOptions) *Worker {
+func recoveryWorker(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k eth.Signer, options ...RedemptionOptions) *Worker {
 	t.Helper()
 	opts := RedemptionOptions{Timeout: time.Hour, MaxReplacements: 1}
 	if len(options) > 0 {
@@ -81,7 +81,7 @@ func recoveryWorker(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k *eth.Key,
 	return worker
 }
 
-func processRecovery(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k *eth.Key) []error {
+func processRecovery(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k eth.Signer) []error {
 	t.Helper()
 	// Advance the retry schedule without sleeping. Backoff persistence is
 	// exercised separately by the delivery tests.
@@ -90,7 +90,7 @@ func processRecovery(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k *eth.Key
 	return recoveryWorker(t, s, c, k).Process(t.Context())
 }
 
-func tickRecovery(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k *eth.Key) {
+func tickRecovery(t *testing.T, s *RedeemerDB, c eth.PaymentChain, k eth.Signer) {
 	t.Helper()
 	require.Empty(t, processRecovery(t, s, c, k))
 }
@@ -277,6 +277,53 @@ func TestRedemptionReplacementFailuresRemainQueued(t *testing.T) {
 			require.Zero(t, test.MetricSum(t, s.metrics.Registry, "redemption_settlements_total", nil))
 		})
 	}
+}
+
+// An unavailable signer cannot strand a ticket or spend a second nonce on it.
+func TestSignerOutageKeepsRedemptionRetryable(t *testing.T) {
+	openSigner := func(t *testing.T) (*test.ExternalSigner, eth.Signer) {
+		service := test.NewExternalSigner(t)
+		signer, err := eth.OpenExternalSigner(t.Context(), service.URL, service.Address, time.Second)
+		require.NoError(t, err)
+		return service, signer
+	}
+	t.Run("before submission", func(t *testing.T) {
+		f, s, ticket, c, _ := newRecoveryTest(t, 7)
+		service, signer := openSigner(t)
+		service.SetDown(true)
+		failures := processRecovery(t, s, c, signer)
+		require.Len(t, failures, 1)
+		require.ErrorContains(t, failures[0], "external signer")
+		require.Empty(t, f.Transactions())
+		var delivery string
+		require.NoError(t, s.db.QueryRow("SELECT delivery FROM ticket_state WHERE hash=?", ticket.Hash().Bytes()).Scan(&delivery))
+		require.Equal(t, "retryable", delivery)
+		service.SetDown(false)
+		tickRecovery(t, s, c, signer)
+		require.Len(t, f.Transactions(), 1)
+		require.Zero(t, f.Transactions()[0].Nonce(), "the failed attempt must not consume a nonce")
+	})
+	t.Run("during replacement", func(t *testing.T) {
+		f, s, ticket, c, _ := newRecoveryTest(t, 8)
+		service, signer := openSigner(t)
+		recoveryWorker(t, s, c, signer, RedemptionOptions{Timeout: 30 * time.Millisecond, MaxReplacements: 1})
+		nextResult := captureRecoveryResults(t, s)
+		f.OnSend = func(*types.Transaction) { service.SetDown(true) }
+		tickRecovery(t, s, c, signer)
+		require.ErrorIs(t, nextResult().Error(), eth.ErrReplacementUnsigned)
+		require.Len(t, f.Transactions(), 1)
+		require.Equal(t, "submitted", ticketPhase(t, s, ticket.Sig), "the original transaction can still be included")
+		failures := processRecovery(t, s, c, signer)
+		require.NotEmpty(t, failures, "the outage must be reported")
+		require.ErrorIs(t, failures[0], eth.ErrReplacementUnsigned)
+		require.ErrorIs(t, nextResult().Error(), eth.ErrReplacementUnsigned)
+		require.Len(t, f.Transactions(), 1)
+		service.SetDown(false)
+		processRecovery(t, s, c, signer)
+		require.Eventually(t, func() bool { return len(f.Transactions()) == 2 }, 3*time.Second, 5*time.Millisecond)
+		sent := f.Transactions()
+		require.Equal(t, sent[0].Nonce(), sent[1].Nonce(), "recovery must replace the same nonce")
+	})
 }
 
 func TestLostResponseUsesFinalizedTicketGuard(t *testing.T) {
@@ -611,7 +658,7 @@ func TestExpiredAttemptDoesNotReopenRandomness(t *testing.T) {
 
 func recoveryReplacement(t *testing.T, key *eth.Key, first *types.Transaction) *types.Transaction {
 	t.Helper()
-	next, err := key.SignTxForChain(types.NewTx(&types.DynamicFeeTx{ChainID: first.ChainId(), Nonce: first.Nonce(), Gas: first.Gas(), GasFeeCap: big.NewInt(224), GasTipCap: big.NewInt(4), To: first.To(), Data: first.Data(), Value: first.Value()}), first.ChainId())
+	next, err := key.SignTransaction(t.Context(), types.NewTx(&types.DynamicFeeTx{ChainID: first.ChainId(), Nonce: first.Nonce(), Gas: first.Gas(), GasFeeCap: big.NewInt(224), GasTipCap: big.NewInt(4), To: first.To(), Data: first.Data(), Value: first.Value()}), first.ChainId())
 	require.NoError(t, err)
 	return next
 }

@@ -23,11 +23,11 @@ type Destination interface {
 type ChainDestination struct {
 	store   *RedeemerDB
 	chain   eth.PaymentChain
-	key     *eth.Key
+	key     eth.Signer
 	chainID *big.Int
 }
 
-func NewChainDestination(ctx context.Context, s *RedeemerDB, c eth.PaymentChain, k *eth.Key, id *big.Int, options RedemptionOptions) (*ChainDestination, error) {
+func NewChainDestination(ctx context.Context, s *RedeemerDB, c eth.PaymentChain, k eth.Signer, id *big.Int, options RedemptionOptions) (*ChainDestination, error) {
 	if s == nil || s.binding == nil || c.Contracts == nil || c.Contracts.RPC == nil || k == nil || id == nil || id.Sign() <= 0 || s.binding.ChainID != id.String() || s.binding.Controller != c.Contracts.Controller || s.binding.Destination != "chain" {
 		return nil, errors.New("bound redemption store, matching chain and signing key required")
 	}

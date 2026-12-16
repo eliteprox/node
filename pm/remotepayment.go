@@ -1,6 +1,7 @@
 package pm
 
 import (
+	"context"
 	"errors"
 	"math/big"
 
@@ -9,7 +10,7 @@ import (
 
 type TicketSigner interface {
 	Address() ethcommon.Address
-	SignMessage([]byte) ([]byte, error)
+	SignMessage(context.Context, []byte) ([]byte, error)
 }
 
 const (

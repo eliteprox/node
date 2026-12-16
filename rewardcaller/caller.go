@@ -96,7 +96,7 @@ var errPending = errors.New("wallet transaction pending")
 // behind it and could revert after the first lands.
 type protocol struct {
 	*eth.Contracts
-	key         *eth.Key
+	key         eth.Signer
 	chainID     *big.Int
 	wait        eth.WaitOptions
 	outstanding *eth.SignedTransaction         // Latest attempt not known to be resolved.

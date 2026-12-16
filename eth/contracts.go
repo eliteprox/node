@@ -260,27 +260,27 @@ type SignedTransaction struct {
 
 // Prepare performs reads and signing only; callers can durably save the identity
 // before the first possible broadcast.
-func (c *Contracts) Prepare(ctx context.Context, plan TransactionPlan, key *Key, chainID *big.Int) (SignedTransaction, error) {
+func (c *Contracts) Prepare(ctx context.Context, plan TransactionPlan, key Signer, chainID *big.Int) (SignedTransaction, error) {
 	return c.prepare(ctx, plan, key, chainID, nil)
 }
 
 // PrepareAndStore holds the transaction account's nonce reservation through persistence.
 // Save must durably store the identity without broadcasting it or calling back
 // into this client's nonce methods. A failed save does not consume a nonce.
-func (c *Contracts) PrepareAndStore(ctx context.Context, plan TransactionPlan, key *Key, chainID *big.Int, save func(SignedTransaction) error) (SignedTransaction, error) {
+func (c *Contracts) PrepareAndStore(ctx context.Context, plan TransactionPlan, key Signer, chainID *big.Int, save func(SignedTransaction) error) (SignedTransaction, error) {
 	if save == nil {
 		return SignedTransaction{}, errors.New("transaction persistence is required")
 	}
 	return c.prepare(ctx, plan, key, chainID, save)
 }
 
-func (c *Contracts) prepare(ctx context.Context, plan TransactionPlan, key *Key, chainID *big.Int, save func(SignedTransaction) error) (SignedTransaction, error) {
+func (c *Contracts) prepare(ctx context.Context, plan TransactionPlan, key Signer, chainID *big.Int, save func(SignedTransaction) error) (SignedTransaction, error) {
 	return c.prepareAtNonce(ctx, plan, key, chainID, save, nil)
 }
 
 // prepareAtNonce lets the ported redemption backend own nonce allocation through
 // submission. The CLI's prepare-and-reserve behavior remains unchanged.
-func (c *Contracts) prepareAtNonce(ctx context.Context, plan TransactionPlan, key *Key, chainID *big.Int, save func(SignedTransaction) error, explicit *uint64) (SignedTransaction, error) {
+func (c *Contracts) prepareAtNonce(ctx context.Context, plan TransactionPlan, key Signer, chainID *big.Int, save func(SignedTransaction) error, explicit *uint64) (SignedTransaction, error) {
 	if key == nil || key.Address() != plan.From || chainID == nil || chainID.Sign() <= 0 {
 		return SignedTransaction{}, errors.New("transaction account does not match signing key")
 	}
@@ -302,11 +302,10 @@ func (c *Contracts) prepareAtNonce(ctx context.Context, plan TransactionPlan, ke
 	if plan.GasLimit == 0 {
 		return SignedTransaction{}, errors.New("gas limit must be positive")
 	}
-	opts, err := bind.NewKeyedTransactorWithChainID(key.private, chainID)
-	if err != nil {
-		return SignedTransaction{}, err
-	}
-	opts.Context, opts.NoSend, opts.Value, opts.GasLimit = ctx, true, value, plan.GasLimit
+	opts := &bind.TransactOpts{From: plan.From, Context: ctx, NoSend: true, Value: value, GasLimit: plan.GasLimit,
+		Signer: func(_ ethcommon.Address, tx *types.Transaction) (*types.Transaction, error) {
+			return key.SignTransaction(ctx, tx, chainID)
+		}}
 	opts.GasFeeCap, err = parse(plan.FeeCapWei, "maximum fee per gas")
 	if err == nil {
 		opts.GasTipCap, err = parse(plan.TipCapWei, "maximum priority fee per gas")
@@ -397,7 +396,7 @@ func (c *Contracts) broadcast(ctx context.Context, tx SignedTransaction, beforeS
 	return nil
 }
 
-func (c *Contracts) Submit(ctx context.Context, plan TransactionPlan, key *Key, chainID *big.Int) (ethcommon.Hash, error) {
+func (c *Contracts) Submit(ctx context.Context, plan TransactionPlan, key Signer, chainID *big.Int) (ethcommon.Hash, error) {
 	tx, err := c.Prepare(ctx, plan, key, chainID)
 	if err != nil {
 		return ethcommon.Hash{}, err

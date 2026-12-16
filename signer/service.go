@@ -140,7 +140,7 @@ func (s *Service) SetDiscoveryPolling(interval time.Duration, maxFailedRefreshes
 // also run RunOrchestratorWebhook. Wait for both workers before Close.
 func (s *Service) RunDiscovery(ctx context.Context) { s.collector.Run(ctx, s.discoveryInterval) }
 
-func NewService(key *eth.Key) (*Service, error) {
+func NewService(key eth.Signer) (*Service, error) {
 	if key == nil {
 		return nil, errors.New("signer key is required")
 	}
@@ -155,7 +155,7 @@ func (s *Service) Close() error {
 	return nil
 }
 
-func newService(key *eth.Key) *Service {
+func newService(key eth.Signer) *Service {
 	s := &Service{
 		metrics:           observability.New("signer"),
 		key:               key,
@@ -218,7 +218,7 @@ func signerError(w http.ResponseWriter, status int, reason string) {
 
 func (s *Service) signInfo(w http.ResponseWriter, r *http.Request) {
 	address := s.key.Address().Hex()
-	sig, err := s.signMessage("orchestrator_info", []byte(address))
+	sig, err := s.signMessage(r.Context(), "orchestrator_info", []byte(address))
 	if err != nil {
 		slog.With("component", "signer", "event", "sign_payment", "operation", "sign_payment").ErrorContext(r.Context(), "signer orchestrator info signing failed", "outcome", "error", "error_kind", observability.ErrorKind(err))
 		signerError(w, 500, "signing failed")
@@ -560,7 +560,7 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		signerError(w, 500, "payment state encoding failed")
 		return
 	}
-	stateSig, err := s.signMessage("state", stateBytes)
+	stateSig, err := s.signMessage(r.Context(), "state", stateBytes)
 	if err != nil {
 		slog.With("component", "signer", "event", "sign_payment", "operation", "sign_payment").ErrorContext(r.Context(), "signer payment state signing failed", "outcome", "error", "error_kind", observability.ErrorKind(err))
 		signerError(w, 500, "payment state signing failed")

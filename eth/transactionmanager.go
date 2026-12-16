@@ -34,6 +34,10 @@ func (e includedTransaction) Unwrap() error { return ErrReplacingMinedTx }
 // Durable callers retain the monitoring cursor and try the check again.
 var ErrReceiptUnavailable = errors.New("transaction inclusion could not be checked")
 
+// ErrReplacementUnsigned means no replacement exists: the original transaction
+// is still the only one for its nonce and may yet be included.
+var ErrReplacementUnsigned = errors.New("replacement transaction could not be signed")
+
 type feeCeiling interface{ MaxGasPrice() *big.Int }
 
 // TransactionRecovery is the persisted upstream inclusion/replacement cursor.
@@ -54,7 +58,7 @@ type transactionSenderReader interface {
 }
 
 type transactionSigner interface {
-	SignTx(tx *types.Transaction) (*types.Transaction, error)
+	SignTransaction(ctx context.Context, tx *types.Transaction, chainID *big.Int) (*types.Transaction, error)
 }
 
 type TransactionManager struct {
@@ -214,18 +218,11 @@ func (tm *TransactionManager) replace(tx *types.Transaction) (*types.Transaction
 		return nil, fmt.Errorf("replacement gas price exceeds max gas price suggested=%v max=%v", newGasPrice, max)
 	}
 
-	var newSignedTx *types.Transaction
-	// Upstream accountManager already knows its chain. Node's raw Key needs
+	// Upstream accountManager already knows its chain. Node's signers need
 	// that binding explicitly for unsigned legacy replacements (chain ID zero).
-	if signer, ok := tm.sig.(interface {
-		SignTxForChain(*types.Transaction, *big.Int) (*types.Transaction, error)
-	}); ok {
-		newSignedTx, err = signer.SignTxForChain(newRawTx, tx.ChainId())
-	} else {
-		newSignedTx, err = tm.sig.SignTx(newRawTx)
-	}
+	newSignedTx, err := tm.sig.SignTransaction(tm.Context(), newRawTx, tx.ChainId())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrReplacementUnsigned, err)
 	}
 
 	if tm.BeforeReplacement != nil {

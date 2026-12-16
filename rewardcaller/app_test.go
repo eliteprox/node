@@ -241,7 +241,7 @@ func TestBroadcastPolicy(t *testing.T) {
 	id := big.NewInt(1)
 	policy := broadcastPolicy(contracts, id)
 	sign := func(to common.Address, data []byte, chainID *big.Int) *types.Transaction {
-		tx, err := key.SignTxForChain(types.NewTx(&types.DynamicFeeTx{ChainID: chainID, To: &to, Data: data, Gas: 21000, GasFeeCap: big.NewInt(1), GasTipCap: big.NewInt(1)}), chainID)
+		tx, err := key.SignTransaction(t.Context(), types.NewTx(&types.DynamicFeeTx{ChainID: chainID, To: &to, Data: data, Gas: 21000, GasFeeCap: big.NewInt(1), GasTipCap: big.NewInt(1)}), chainID)
 		require.NoError(t, err)
 		return tx
 	}
@@ -464,6 +464,53 @@ func TestRewardPreservesReplacementAfterPolicyFailure(t *testing.T) {
 	_, err = caller.Reward(t.Context(), orchestrator)
 	require.NoError(t, err)
 	require.Len(t, f.Transactions(), 2)
+}
+
+func TestRewardSignerOutageKeepsNonce(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	caller := newProtocol(t, serviceParams(t, f), 1)
+	service := test.NewExternalSigner(t)
+	signer, err := eth.OpenExternalSigner(t.Context(), service.URL, service.Address, time.Second)
+	require.NoError(t, err)
+	caller.key = signer
+	service.SetDown(true)
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "sign", failureStage(err))
+	require.Empty(t, f.Transactions())
+	service.SetDown(false)
+	f.Mu.Lock()
+	f.OnSend = func(*types.Transaction) { service.SetDown(true) }
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.Equal(t, "confirm", failureStage(err), "the fee replacement cannot be signed")
+	require.Len(t, f.Transactions(), 1)
+	service.SetDown(false)
+	f.Mu.Lock()
+	f.MineAfter = 2
+	f.Mu.Unlock()
+	_, err = caller.Reward(t.Context(), orchestrator)
+	require.NoError(t, err)
+	sent := f.Transactions()
+	require.Len(t, sent, 2)
+	require.Zero(t, sent[0].Nonce())
+	require.Equal(t, sent[0].Nonce(), sent[1].Nonce())
+}
+
+func TestServeWithExternalSigner(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	p := serviceParams(t, f)
+	p.KeystorePasswordFile = ""
+	require.ErrorContains(t, p.Validate(), "or an external signer")
+	service := test.NewExternalSigner(t)
+	p.ExternalSigner.Value, p.ExternalSignerTimeout, p.Account = service.URL, time.Second, &service.Address
+	require.ErrorContains(t, p.Validate(), "cannot be combined with keystore settings")
+	p.KeystoreFile = ""
+	f.Mu.Lock()
+	f.MineAfter = 1
+	f.Mu.Unlock()
+	logs := start(t, p)
+	require.Eventually(t, func() bool { return len(f.Transactions()) == 1 }, 5*time.Second, 20*time.Millisecond, "logs: %s", logs)
+	require.Equal(t, 1, service.Calls("eth_signTransaction"))
 }
 
 func TestRewardInitialPolicyFailureLeavesNonceFree(t *testing.T) {

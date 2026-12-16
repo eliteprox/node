@@ -14,7 +14,7 @@ Flags:
   -c, --config string                      Configuration file; empty disables discovery (env: LIVEPEER_ORCHESTRATOR_CONFIG) (default "config.toml")
   -n, --network string                     Network name (custom networks require explicit chain settings) (env: LIVEPEER_ORCHESTRATOR_NETWORK) (default "offchain")
   -d, --data-dir string                    Component data directory; defaults to ~/.lpData/<network>/<component> (env: LIVEPEER_ORCHESTRATOR_DATA_DIR) (default "$HOME/.lpData/offchain/orchestrator")
-  -a, --account string                     Keystore account address (env: LIVEPEER_ORCHESTRATOR_ACCOUNT)
+  -a, --account string                     Signing account address (env: LIVEPEER_ORCHESTRATOR_ACCOUNT)
   -o, --orchestrator-address string        Registered orchestrator address receiving ticket payments; defaults to the keystore account (env: LIVEPEER_ORCHESTRATOR_ORCHESTRATOR_ADDRESS)
   -e, --eth-usd-feed string                ETH/USD oracle address, alternative to a fixed wei-per-usd rate (env: LIVEPEER_ORCHESTRATOR_ETH_USD_FEED)
   -p, --price-max-age duration             Maximum age of the oracle observation (env: LIVEPEER_ORCHESTRATOR_PRICE_MAX_AGE) (default 2h0m0s)
@@ -57,6 +57,8 @@ Flags:
       --drain-timeout duration             Maximum app drain time after withdrawal, from 0 to 12h; zero ends work immediately (env: LIVEPEER_ORCHESTRATOR_DRAIN_TIMEOUT) (default 12h0m0s)
       --session-idle-timeout duration      Idle time before releasing a persistent session (0 disables expiry) (env: LIVEPEER_ORCHESTRATOR_SESSION_IDLE_TIMEOUT) (default 30s)
       --print-config[=true|false]          Print audited redacted TOML configuration
+      --external-signer string             URL of a Web3Signer-compatible service that signs for account, replacing the keystore (env: LIVEPEER_ORCHESTRATOR_EXTERNAL_SIGNER)
+      --external-signer-timeout duration   Maximum time for each external signer request (env: LIVEPEER_ORCHESTRATOR_EXTERNAL_SIGNER_TIMEOUT) (default 10s)
   -h, --help[=true|false]                  help for livepeer-orchestrator
   -v, --version[=true|false]               version for livepeer-orchestrator
 

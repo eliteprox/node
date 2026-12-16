@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -64,6 +65,12 @@ type Params struct {
 	MaxPendingTickets         int                `default:"100000" min:"1" descr:"Maximum unsettled winning tickets"`
 	MaxTicketsPerRecipient    int                `default:"10000" min:"1" descr:"Maximum unsettled tickets per recipient"`
 	PrintConfig               bool               `optional:"true" boa:"noconfig,noenv" descr:"Print audited redacted TOML configuration"`
+
+	nodeconfig.SigningSettings
+}
+
+func (p Params) signerConfig() eth.SignerConfig {
+	return eth.SignerConfig{Account: p.Account, KeystoreDir: p.KeystoreDir(), KeystoreFile: p.KeystoreFile, KeystorePassword: p.KeystorePassword, KeystorePasswordFile: p.KeystorePasswordFile, ExternalSigner: p.ExternalSigner.Value, ExternalSignerTimeout: p.ExternalSignerTimeout}
 }
 
 func (p Params) Validate() error {
@@ -73,8 +80,11 @@ func (p Params) Validate() error {
 	if p.ChainID == nil || *p.ChainID == 0 || p.Controller == nil || *p.Controller == (common.Address{}) || p.RedeemerDB == "" {
 		return errors.New("redeemer requires chain-id, controller-address and redeemer-db")
 	}
-	if p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
-		return errors.New("redeemer requires a keystore password or password file")
+	if p.ExternalSigner.Value == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
+		return errors.New("redeemer requires a keystore password or password file, or an external signer")
+	}
+	if err := p.signerConfig().Validate(); err != nil {
+		return err
 	}
 	if !p.Listen.IsValid() || !p.MetricsListen.IsValid() {
 		return errors.New("listen and metrics-listen require IP:port addresses")
@@ -120,7 +130,9 @@ func Root(out, errOut io.Writer) *cobra.Command {
 			return nil
 		}, RunFuncCtxE: func(ctx *boa.HookContext, p *Params, cmd *cobra.Command, _ []string) error {
 			if p.PrintConfig {
-				return toml.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"Network": p.Network, "Listen": p.Listen.String(), "MetricsListen": p.MetricsListen.String(), "Account": p.Account, "ChainID": p.ChainID, "Controller": p.Controller, "RedeemerDB": p.RedeemerDB, "RedeemerTxTimeout": p.RedeemerTxTimeout.String(), "RedeemerMaxTxReplacements": p.RedeemerMaxTxReplacements, "RedeemerMaxFeePerGas": p.RedeemerMaxFeePerGas, "MaxPendingTickets": p.MaxPendingTickets, "MaxTicketsPerRecipient": p.MaxTicketsPerRecipient})
+				values := map[string]any{"Network": p.Network, "Listen": p.Listen.String(), "MetricsListen": p.MetricsListen.String(), "Account": p.Account, "ChainID": p.ChainID, "Controller": p.Controller, "RedeemerDB": p.RedeemerDB, "RedeemerTxTimeout": p.RedeemerTxTimeout.String(), "RedeemerMaxTxReplacements": p.RedeemerMaxTxReplacements, "RedeemerMaxFeePerGas": p.RedeemerMaxFeePerGas, "MaxPendingTickets": p.MaxPendingTickets, "MaxTicketsPerRecipient": p.MaxTicketsPerRecipient}
+				maps.Copy(values, p.SigningSettings.Audit())
+				return toml.NewEncoder(cmd.OutOrStdout()).Encode(values)
 			}
 			if err := p.Validate(); err != nil {
 				return boa.NewUserInputError(err)
@@ -150,7 +162,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(logOut, nil)).With("component", "redeemer")
 	metrics := observability.New("redeemer")
-	key, err := eth.OpenAccount(p.KeystoreDir(), p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile, p.Account)
+	key, err := eth.OpenSigner(ctx, p.signerConfig())
 	if err != nil {
 		return fmt.Errorf("open redemption wallet: %w", err)
 	}

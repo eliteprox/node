@@ -41,18 +41,20 @@ func executeActions(ctx context.Context, operator OperatorParams, display Displa
 	if tx.GasLimit != nil && *tx.GasLimit == 0 {
 		return errors.New("--gas-limit must be positive")
 	}
-	if tx.Submit && operator.KeystorePassword == nil && operator.KeystorePasswordFile == "" {
-		return errors.New("--submit requires LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file (or LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE)")
+	if tx.Submit && operator.ExternalSigner.Value == nil && operator.KeystorePassword == nil && operator.KeystorePasswordFile == "" {
+		return errors.New("--submit requires LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file (or LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE), or --external-signer")
 	}
 	from, err := operator.account()
 	if err != nil {
 		return fmt.Errorf("select chain account (set --account or check --keystore-file and --data-dir): %w", err)
 	}
-	var key *eth.Key
+	var key eth.Signer
 	if tx.Submit {
-		key, err = eth.OpenAccount(operator.KeystoreDir(), operator.KeystoreFile, operator.KeystorePassword, operator.KeystorePasswordFile, &from)
+		config := operator.signerConfig()
+		config.Account = &from
+		key, err = eth.OpenSigner(ctx, config)
 		if err != nil {
-			return fmt.Errorf("open chain keystore (check --keystore-file or --data-dir and --account, and LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
+			return fmt.Errorf("open chain account (check --external-signer, or --keystore-file or --data-dir and --account, and LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
 		}
 	}
 	rpc, chainID, err := checkedClient(ctx, operator)
@@ -154,7 +156,7 @@ func executeActions(ctx context.Context, operator OperatorParams, display Displa
 	return nil
 }
 
-func submitPlan(ctx context.Context, tx TransactionOptions, display DisplayOptions, out io.Writer, contracts *eth.Contracts, key *eth.Key, chainID *big.Int, plan eth.TransactionPlan, result map[string]any) ([]ethcommon.Hash, error) {
+func submitPlan(ctx context.Context, tx TransactionOptions, display DisplayOptions, out io.Writer, contracts *eth.Contracts, key eth.Signer, chainID *big.Int, plan eth.TransactionPlan, result map[string]any) ([]ethcommon.Hash, error) {
 	signed, err := contracts.Prepare(ctx, plan, key, chainID)
 	if err != nil {
 		return nil, err

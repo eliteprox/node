@@ -305,7 +305,7 @@ type RedeemTicket struct {
 	RecipientRand     *big.Int
 }
 
-func (c PaymentChain) PrepareRedemption(ctx context.Context, redeemer *Key, chainID *big.Int, t RedeemTicket) (SignedTransaction, error) {
+func (c PaymentChain) PrepareRedemption(ctx context.Context, redeemer Signer, chainID *big.Int, t RedeemTicket) (SignedTransaction, error) {
 	plan, err := c.redemptionPlan(ctx, redeemer, t)
 	if err != nil {
 		return SignedTransaction{}, err
@@ -313,7 +313,7 @@ func (c PaymentChain) PrepareRedemption(ctx context.Context, redeemer *Key, chai
 	return c.Contracts.Prepare(ctx, plan, redeemer, chainID)
 }
 
-func (c PaymentChain) redemptionPlan(ctx context.Context, redeemer *Key, t RedeemTicket) (TransactionPlan, error) {
+func (c PaymentChain) redemptionPlan(ctx context.Context, redeemer Signer, t RedeemTicket) (TransactionPlan, error) {
 	if redeemer == nil || t.Recipient == (ethcommon.Address{}) || t.FaceValue == nil || t.WinProb == nil || t.RecipientRand == nil {
 		return TransactionPlan{}, errors.New("incomplete redemption configuration or ticket")
 	}
@@ -341,7 +341,7 @@ func (c PaymentChain) redemptionPlan(ctx context.Context, redeemer *Key, t Redee
 
 // SubmitRedemption ports go-livepeer/eth/backend.go's Next/send/Update sequence.
 // Persistence happens before send, but only an acknowledged send advances Next.
-func (c PaymentChain) SubmitRedemption(ctx context.Context, nonces *NonceManager, manager *TransactionManager, redeemer *Key, chainID *big.Int, t RedeemTicket, save func(SignedTransaction) error) error {
+func (c PaymentChain) SubmitRedemption(ctx context.Context, nonces *NonceManager, manager *TransactionManager, redeemer Signer, chainID *big.Int, t RedeemTicket, save func(SignedTransaction) error) error {
 	nonces.Lock(redeemer.Address())
 	defer nonces.Unlock(redeemer.Address())
 	plan, err := c.redemptionPlan(ctx, redeemer, t)
@@ -433,7 +433,7 @@ func (c PaymentChain) InclusionReceipt(ctx context.Context, hash ethcommon.Hash)
 	return receipt, nil
 }
 
-func (c PaymentChain) Redeem(ctx context.Context, redeemer *Key, chainID *big.Int, t RedeemTicket) (ethcommon.Hash, error) {
+func (c PaymentChain) Redeem(ctx context.Context, redeemer Signer, chainID *big.Int, t RedeemTicket) (ethcommon.Hash, error) {
 	tx, err := c.PrepareRedemption(ctx, redeemer, chainID, t)
 	if err != nil {
 		return ethcommon.Hash{}, err

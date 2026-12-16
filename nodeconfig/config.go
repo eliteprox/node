@@ -3,9 +3,11 @@
 package nodeconfig
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/ethereum/go-ethereum/common"
@@ -34,6 +36,34 @@ func (s *PersistentSettings) InitCtx(ctx *boa.HookContext) error {
 	boa.Param(ctx, &s.Network).SetPersistent(true)
 	boa.Param(ctx, &s.DataDir).SetPersistent(true)
 	return nil
+}
+
+// SigningSettings select a service that holds the account's key, for components
+// that otherwise open a keystore. Each component validates them with its account.
+// Embed them last: the first field starting with a letter takes its shorthand.
+type SigningSettings struct {
+	ExternalSigner        boa.Text[*url.URL] `optional:"true" descr:"URL of a Web3Signer-compatible service that signs for account, replacing the keystore"`
+	ExternalSignerTimeout time.Duration      `default:"10s" descr:"Maximum time for each external signer request"`
+}
+
+// PersistentSigningSettings shares signing settings with nested commands.
+type PersistentSigningSettings struct{ SigningSettings }
+
+func (s *PersistentSigningSettings) InitCtx(ctx *boa.HookContext) error {
+	boa.Param(ctx, &s.ExternalSigner).SetPersistent(true)
+	boa.Param(ctx, &s.ExternalSignerTimeout).SetPersistent(true)
+	return nil
+}
+
+// Audit returns printable settings, or nothing without an external signer.
+// Configuration can be printed before validation rejects URL credentials.
+func (s SigningSettings) Audit() map[string]any {
+	signer := s.ExternalSigner.Value
+	if signer == nil {
+		return nil
+	}
+	endpoint := url.URL{Scheme: signer.Scheme, Host: signer.Host, Path: signer.Path}
+	return map[string]any{"ExternalSigner": endpoint.String(), "ExternalSignerTimeout": s.ExternalSignerTimeout.String()}
 }
 
 func (s *Settings) settings() *Settings { return s }

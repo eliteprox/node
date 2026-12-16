@@ -12,7 +12,8 @@ livepeer chain --config /etc/livepeer/chain.toml stake bond ADDRESS --amount 10
 ```
 
 Transactions dry-run by default. Add `--submit` to sign, broadcast, and wait for
-block inclusion. Submissions need a keystore matching the selected account;
+block inclusion. Submissions need a keystore matching the selected account, or
+an [external signer](configuration.md#use-an-external-signer) serving it;
 reads and dry runs need no password.
 
 Prefix commands below with `livepeer chain`; add `--config FILE` or `--help` as needed.
@@ -140,7 +141,7 @@ sign message --message-file /path/to/message
 sign typed-data --data-file /path/to/typed-data.json
 ```
 
-Signing needs a keystore and password, but no RPC. If an account address is
+Signing needs a keystore and password, or an external signer, but no RPC. If an account address is
 configured, it must match the signing account. Message signing preserves exact
 file bytes, including newlines, and uses the Ethereum message prefix. Typed-data signing accepts EIP-712
 JSON with `types`, `primaryType`, `domain`, and `message`. Output includes the

@@ -13,7 +13,7 @@ Flags:
   -c, --config string                                    Configuration file; empty disables discovery (env: LIVEPEER_SIGNER_CONFIG) (default "config.toml")
   -n, --network string                                   Network name (custom networks require explicit chain settings) (env: LIVEPEER_SIGNER_NETWORK) (default "arbitrum-one-mainnet")
   -d, --data-dir string                                  Component data directory; defaults to ~/.lpData/<network>/<component> (env: LIVEPEER_SIGNER_DATA_DIR) (default "$HOME/.lpData/arbitrum-one-mainnet/signer")
-  -a, --account string                                   Keystore account address (env: LIVEPEER_SIGNER_ACCOUNT)
+  -a, --account string                                   Signing account address (env: LIVEPEER_SIGNER_ACCOUNT)
   -k, --kafka-broker string                              One Kafka bootstrap address (TLS by default; kafka:// selects plaintext) (env: LIVEPEER_SIGNER_KAFKA_BROKER, required)
       --kafka-topic string                               Kafka topic for signing events (env: LIVEPEER_SIGNER_KAFKA_TOPIC, required)
       --kafka-auth-method string                         SASL authentication method when credentials are supplied (env: LIVEPEER_SIGNER_KAFKA_AUTH_METHOD) (default "scram-sha-512")
@@ -45,6 +45,8 @@ Flags:
       --orchestrator-webhook-file string                  (env: LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_FILE)
       --orchestrator-webhook-headers-file string          (env: LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_HEADERS_FILE)
       --orchestrator-webhook-refresh-interval duration   Orchestrator webhook refresh interval; must be positive when enabled (env: LIVEPEER_SIGNER_ORCHESTRATOR_WEBHOOK_REFRESH_INTERVAL) (default 5m0s)
+      --external-signer string                           URL of a Web3Signer-compatible service that signs for account, replacing the keystore (env: LIVEPEER_SIGNER_EXTERNAL_SIGNER)
+      --external-signer-timeout duration                 Maximum time for each external signer request (env: LIVEPEER_SIGNER_EXTERNAL_SIGNER_TIMEOUT) (default 10s)
   -h, --help[=true|false]                                help for livepeer-signer
   -v, --version[=true|false]                             version for livepeer-signer
 

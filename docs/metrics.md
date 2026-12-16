@@ -178,8 +178,8 @@ lag. Other dependency checks and worker completion expire after
 errors remain separate signals.
 Off-chain orchestrator/discovery readiness reports listener health.
 Signer readiness requires chain access, positive deposit/total reserve, no
-withdrawal through the next round, fresh pricing, and healthy enabled outbox
-storage with capacity. Kafka connectivity alone is not required; recipient
+withdrawal through the next round, fresh pricing, healthy enabled outbox
+storage with capacity, and an answer from any external signer. Kafka connectivity alone is not required; recipient
 claimable reserve is checked when generating payments.
 
 Migration 003 adds enqueue time. Existing rows receive migration time, so their

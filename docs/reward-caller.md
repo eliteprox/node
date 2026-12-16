@@ -27,7 +27,9 @@ start. Fund the wallet with ETH for gas.
 3. Copy [the example configuration](../configs/reward-caller/config.example.toml).
    Set `Orchestrators` to the authorized orchestrator addresses, `KeystoreFile`
    and `KeystorePasswordFile` to the dedicated wallet's files, and `RPCURLFile`
-   to a file containing your Arbitrum RPC URL. Start the service:
+   to a file containing your Arbitrum RPC URL. To keep the wallet's key elsewhere,
+   use an [external signer](configuration.md#use-an-external-signer) instead of
+   the keystore settings. Start the service:
 
    ```sh
    livepeer reward-caller --config /etc/livepeer/reward-caller.toml

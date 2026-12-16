@@ -43,6 +43,7 @@ func TestTransactionCommands(t *testing.T) {
 		{name: "fund another account", flags: []string{"--submit"}, recipient: testAccount, wantSent: 1, wantReceipt: true},
 		{name: "keystore environment overrides config", keySource: 1, flags: []string{"--submit"}, wantSent: 1, wantReceipt: true},
 		{name: "keystore CLI overrides environment", keySource: 2, flags: []string{"--submit"}, wantSent: 1, wantReceipt: true},
+		{name: "external signer submission", keySource: 4, flags: []string{"--submit"}, wantSent: 1, wantReceipt: true},
 		{name: "receipt failure", flags: []string{"--submit", "--wait"}, receiptErr: true, wantReceipt: true, wantErr: "receipt", wantSent: 1},
 		{name: "reverted receipt", flags: []string{"--submit", "--wait"}, receiptRevert: true, wantReceipt: true, wantErr: "reverted", wantSent: 1},
 		{name: "failed simulation", flags: []string{"--submit"}, simulationErr: true, wantErr: "simulation failed"},
@@ -96,6 +97,8 @@ func TestTransactionCommands(t *testing.T) {
 				require.NoError(t, err)
 				t.Setenv("LIVEPEER_CHAIN_KEYSTORE_PASSWORD", string(password))
 				config += fmt.Sprintf("KeystoreFile = %q\n", keyFile)
+			} else if tc.keySource == 4 {
+				config += fmt.Sprintf("ExternalSigner = %q\n", test.NewExternalSigner(t).URL)
 			} else if slices.Contains(tc.flags, "--submit") {
 				paths := [3][2]string{{"/missing/key", "/missing/password"}, {"/missing/key", "/missing/password"}, {"/missing/key", "/missing/password"}}
 				paths[tc.keySource] = [2]string{keyFile, passwordPath}

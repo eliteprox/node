@@ -187,10 +187,35 @@ func seedBusyQueue(t *testing.T, p Params) {
 	for nonce := uint32(1); nonce <= 3; nonce++ {
 		random := new(big.Int).SetUint64(uint64(nonce))
 		ticket := &pm.SignedTicket{Ticket: &pm.Ticket{PayerAddress: payer.Address(), Recipient: common.HexToAddress("0x5678"), FaceValue: big.NewInt(1e12), WinProb: new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)), TicketNonce: nonce, RecipientRandHash: crypto.Keccak256Hash(common.LeftPadBytes(random.Bytes(), 32)), CreationRound: 1, CreationRoundBlockHash: common.HexToHash("0x1"), ParamsExpirationBlock: big.NewInt(10)}, RecipientRand: random}
-		ticket.Sig, err = payer.SignMessage(ticket.Hash().Bytes())
+		ticket.Sig, err = payer.SignMessage(t.Context(), ticket.Hash().Bytes())
 		require.NoError(t, err)
 		require.NoError(t, store.StoreWinningTicket(ticket))
 	}
+}
+
+func TestExternalSignerConfiguration(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	p := serviceParams(t, f)
+	service := test.NewExternalSigner(t)
+	p.ExternalSigner.Value, p.ExternalSignerTimeout = service.URL, time.Second
+	require.ErrorContains(t, p.Validate(), "requires --account")
+	p.Account = &service.Address
+	require.ErrorContains(t, p.Validate(), "cannot be combined with keystore settings")
+	p.KeystoreFile, p.KeystorePasswordFile = "", ""
+	require.NoError(t, p.Validate())
+	service.SetDown(true)
+	require.ErrorContains(t, Serve(t.Context(), p, io.Discard), "open redemption wallet: external signer returned HTTP 503")
+	require.NoFileExists(t, p.RedeemerDB)
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LIVEPEER_REDEEMER_EXTERNAL_SIGNER", "http://signer-user:signer-password@127.0.0.1:9000/path?key=signer-query")
+	var out bytes.Buffer
+	cmd := Root(&out, &out)
+	cmd.SetArgs([]string{"--config=", "--print-config"})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), `ExternalSigner = "http://127.0.0.1:9000/path"`)
+	require.Contains(t, out.String(), `ExternalSignerTimeout = "10s"`)
+	require.NotRegexp(t, "signer-(user|password|query)", out.String())
 }
 
 func TestPrintConfigRedactsCredentials(t *testing.T) {
@@ -499,7 +524,7 @@ func TestAuthorizationAndQueuedRedemption(t *testing.T) {
 		}
 		ticket, err := input.SignedTicket()
 		require.NoError(t, err)
-		input.Signature, err = key.SignMessage(ticket.Hash().Bytes())
+		input.Signature, err = key.SignMessage(t.Context(), ticket.Hash().Bytes())
 		require.NoError(t, err)
 		f.Tickets[ticket.Hash()], f.Finalized = ticket.RecipientRandHash, false
 		decision, calls := 409, 0

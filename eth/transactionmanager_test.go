@@ -66,7 +66,7 @@ type stubTransactionSigner struct {
 	err error
 }
 
-func (sig *stubTransactionSigner) SignTx(tx *types.Transaction) (*types.Transaction, error) {
+func (sig *stubTransactionSigner) SignTransaction(_ context.Context, tx *types.Transaction, _ *big.Int) (*types.Transaction, error) {
 	if sig.err != nil {
 		return nil, sig.err
 	}
@@ -186,13 +186,14 @@ func TestTransactionManager_Replace(t *testing.T) {
 	gpm.maxGasPrice = big.NewInt(99999)
 	tx, err = tm.replace(stubTx)
 	assert.Nil(tx)
-	assert.EqualError(err, expErr.Error())
+	assert.ErrorIs(err, expErr)
+	assert.ErrorIs(err, ErrReplacementUnsigned)
 
 	// Test when max gas price is nil - should still return signing replacement tx error
 	gpm.maxGasPrice = nil
 	tx, err = tm.replace(stubTx)
 	assert.Nil(tx)
-	assert.EqualError(err, expErr.Error())
+	assert.ErrorIs(err, expErr)
 	sig.err = nil
 
 	// Error sending replacement tx
@@ -343,7 +344,7 @@ func TestLegacyReplacementRetainsSignerChain(t *testing.T) {
 	path, password := test.WriteFixedKeystore(t)
 	key, err := OpenKeystoreFile(path, password)
 	require.NoError(t, err)
-	original, err := key.SignTxForChain(types.NewTx(&types.LegacyTx{Nonce: 7, GasPrice: big.NewInt(100), Gas: 21000, To: new(common.Address)}), big.NewInt(42161))
+	original, err := key.SignTransaction(t.Context(), types.NewTx(&types.LegacyTx{Nonce: 7, GasPrice: big.NewInt(100), Gas: 21000, To: new(common.Address)}), big.NewInt(42161))
 	require.NoError(t, err)
 	backend := &stubTransactionSenderReader{pending: true, err: map[string]error{}}
 	tm := NewTransactionManager(backend, &testFeeMonitor{}, key, time.Second, 1)

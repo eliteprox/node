@@ -31,6 +31,8 @@ Flags:
       --max-pending-tickets int            Maximum unsettled winning tickets (env: LIVEPEER_REDEEMER_MAX_PENDING_TICKETS) (default 100000)
       --max-tickets-per-recipient int      Maximum unsettled tickets per recipient (env: LIVEPEER_REDEEMER_MAX_TICKETS_PER_RECIPIENT) (default 10000)
   -p, --print-config[=true|false]          Print audited redacted TOML configuration
+  -e, --external-signer string             URL of a Web3Signer-compatible service that signs for account, replacing the keystore (env: LIVEPEER_REDEEMER_EXTERNAL_SIGNER)
+      --external-signer-timeout duration   Maximum time for each external signer request (env: LIVEPEER_REDEEMER_EXTERNAL_SIGNER_TIMEOUT) (default 10s)
   -h, --help[=true|false]                  help for livepeer-redeemer
   -v, --version[=true|false]               version for livepeer-redeemer
 
