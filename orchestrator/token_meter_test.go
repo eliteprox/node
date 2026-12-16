@@ -11,6 +11,7 @@ import (
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/livepeer/node/pm"
 	"github.com/livepeer/node/pm/wire"
 	"github.com/stretchr/testify/require"
 )
@@ -107,6 +108,53 @@ func TestMeterPausesUntilCreditArrives(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), meter.InputTokens)
 	require.Equal(t, int64(3), meter.OutputTokens)
+}
+
+// tokenSession builds its engine by hand, so only a constructed engine shows
+// whether production can wait for credit.
+func TestConstructedEnginesWaitForCredit(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		build func(*testing.T, *PaymentEngine, *recipientTestChain) *PaymentEngine
+	}{
+		{"fixed odds", func(_ *testing.T, fixed *PaymentEngine, _ *recipientTestChain) *PaymentEngine { return fixed }},
+		{"adaptive", func(t *testing.T, fixed *PaymentEngine, chain *recipientTestChain) *PaymentEngine {
+			e, err := NewAdaptivePaymentEngine(fixed.store, chain, fixed.recipient, big.NewInt(1_400_000_000_000_000), TicketSizing{
+				PayerPolicy: pm.DefaultPayerPolicy(), MeteredTicketSeconds: 3,
+			})
+			require.NoError(t, err)
+			return e
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixed, chain, key, _ := newRecipientTestEngine(t)
+			chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+				funds.Deposit, funds.Reserve = big.NewInt(40_000_000_000_000_000), big.NewInt(2_900_000_000_000_000)
+				return funds, nil
+			}
+			e := tt.build(t, fixed, chain)
+			_, err := e.makeChallenge(t.Context(), "runner", "session", crypto.PubkeyToAddress(key.PublicKey), 1, "tokens", wire.TokenPrice{InputWeiPerToken: 3, OutputWeiPerToken: 7}, "https://orch.example", nil)
+			require.NoError(t, err)
+			info, err := e.ChallengeInfo("session")
+			require.NoError(t, err)
+
+			unpaid, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+			seen, err := e.WaitForCredit(unpaid, "session", 0)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Zero(t, seen)
+
+			credited := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_, err := e.WaitForCredit(ctx, "session", seen)
+				credited <- err
+			}()
+			require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+			require.NoError(t, <-credited)
+		})
+	}
 }
 
 func TestMeterFailsClosedWithoutUsage(t *testing.T) {

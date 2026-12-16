@@ -80,7 +80,6 @@ func NewPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcom
 		return nil, err
 	}
 	e.winProb = new(big.Int).Set(winProb)
-	e.credit.L = &e.mu
 	return e, nil
 }
 
@@ -89,6 +88,7 @@ func newPaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipient ethcom
 		return nil, errors.New("invalid payment engine configuration")
 	}
 	e := &PaymentEngine{store: store, chain: chain, recipient: recipient, faceValue: new(big.Int).Set(faceValue), sessions: make(map[string]*paymentSession), ticketNonces: make(map[string]*recipientNonces), lastSeenBlock: new(big.Int)}
+	e.credit.L = &e.mu
 	// Port of Yondon Fu's go-livepeer/pm.NewRecipient: a fresh 256-bit HMAC
 	// key per recipient lifetime. AuthToken has its own independent key.
 	rand.Read(e.secret[:])
