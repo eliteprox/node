@@ -193,6 +193,31 @@ func seedBusyQueue(t *testing.T, p Params) {
 	}
 }
 
+func TestExternalSignerConfiguration(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	p := serviceParams(t, f)
+	service := test.NewExternalSigner(t)
+	p.ExternalSigner.Value, p.ExternalSignerTimeout = service.URL, time.Second
+	require.ErrorContains(t, p.Validate(), "requires --account")
+	p.Account = &service.Address
+	require.ErrorContains(t, p.Validate(), "cannot be combined with keystore settings")
+	p.KeystoreFile, p.KeystorePasswordFile = "", ""
+	require.NoError(t, p.Validate())
+	service.SetDown(true)
+	require.ErrorContains(t, Serve(t.Context(), p, io.Discard), "open redemption wallet: external signer returned HTTP 503")
+	require.NoFileExists(t, p.RedeemerDB)
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LIVEPEER_REDEEMER_EXTERNAL_SIGNER", "http://signer-user:signer-password@127.0.0.1:9000/path?key=signer-query")
+	var out bytes.Buffer
+	cmd := Root(&out, &out)
+	cmd.SetArgs([]string{"--config=", "--print-config"})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), `ExternalSigner = "http://127.0.0.1:9000/path"`)
+	require.Contains(t, out.String(), `ExternalSignerTimeout = "10s"`)
+	require.NotRegexp(t, "signer-(user|password|query)", out.String())
+}
+
 func TestPrintConfigRedactsCredentials(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("LIVEPEER_REDEEMER_RPC_URL", "http://private.example/secret-token")

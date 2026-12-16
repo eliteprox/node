@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -35,7 +36,7 @@ import (
 type Params struct {
 	ConfigFile string `name:"config" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables discovery"`
 	nodeconfig.Settings
-	Account                   *ethcommon.Address `descr:"Keystore account address"`
+	Account                   *ethcommon.Address `descr:"Signing account address"`
 	OrchestratorAddress       *ethcommon.Address `descr:"Registered orchestrator address receiving ticket payments; defaults to the keystore account"`
 	ETHUSDFeed                *ethcommon.Address `name:"eth-usd-feed" descr:"ETH/USD oracle address, alternative to a fixed wei-per-usd rate"`
 	PriceMaxAge               time.Duration      `default:"2h" descr:"Maximum age of the oracle observation"`
@@ -82,10 +83,16 @@ type Params struct {
 	DrainTimeout              time.Duration `default:"12h" descr:"Maximum app drain time after withdrawal, from 0 to 12h; zero ends work immediately"`
 	SessionIdleTimeout        time.Duration `default:"30s" descr:"Idle time before releasing a persistent session (0 disables expiry)"`
 	PrintConfig               bool          `optional:"true" boa:"noconfig,noenv" descr:"Print audited redacted TOML configuration"`
+
+	nodeconfig.SigningSettings
+}
+
+func (p Params) signerConfig() eth.SignerConfig {
+	return eth.SignerConfig{Account: p.Account, KeystoreDir: p.KeystoreDir(), KeystoreFile: p.KeystoreFile, KeystorePassword: p.KeystorePassword, KeystorePasswordFile: p.KeystorePasswordFile, ExternalSigner: p.ExternalSigner.Value, ExternalSignerTimeout: p.ExternalSignerTimeout}
 }
 
 func (p Params) paymentsRequested() bool {
-	return p.RedeemerURL != nil || p.Account != nil || p.OrchestratorAddress != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerDB != "" || p.RPCURL != nil || p.RPCURLFile != "" || p.ChainID != nil || p.Controller != nil || p.WeiPerUSD != nil || p.ETHUSDFeed != nil || p.TicketFaceValue != nil || p.TicketWinProb != nil || p.RedeemerMaxFeePerGas != nil ||
+	return p.RedeemerURL != nil || p.ExternalSigner.Value != nil || p.Account != nil || p.OrchestratorAddress != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerDB != "" || p.RPCURL != nil || p.RPCURLFile != "" || p.ChainID != nil || p.Controller != nil || p.WeiPerUSD != nil || p.ETHUSDFeed != nil || p.TicketFaceValue != nil || p.TicketWinProb != nil || p.RedeemerMaxFeePerGas != nil ||
 		p.MaxTicketEV != nil || p.MaxBatchEV != nil || p.MeteredTicketSeconds != nil || p.PayerDepositMultiplier != nil
 }
 
@@ -133,8 +140,8 @@ func (p Params) Validate() error {
 		if p.OrchestratorAddress != nil && *p.OrchestratorAddress == (ethcommon.Address{}) {
 			return errors.New("--orchestrator-address must be a nonempty Ethereum address")
 		}
-		if (p.RedeemerURL == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "") || p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil {
-			return errors.New("on-chain payment requires --redeemer-db, LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
+		if (p.RedeemerURL == nil && p.ExternalSigner.Value == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "") || p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil {
+			return errors.New("on-chain payment requires --redeemer-db, LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file or --external-signer, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
 		}
 		if p.RedeemerURL != nil {
 			if _, err := redemption.RedeemerURL(p.RedeemerURL); err != nil {
@@ -146,9 +153,12 @@ func (p Params) Validate() error {
 			if _, err := destination.New("redeemer", p.RedeemerGrants); err != nil {
 				return err
 			}
-			if p.Account != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerMaxFeePerGas != nil {
+			if p.ExternalSigner.Value != nil || p.Account != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerMaxFeePerGas != nil {
 				return errors.New("remote redemption does not use local wallet or transaction settings")
 			}
+		}
+		if err := p.signerConfig().Validate(); err != nil {
+			return err
 		}
 		if *p.Controller == (ethcommon.Address{}) {
 			return errors.New("--controller-address must be a nonempty Ethereum address")
@@ -335,6 +345,7 @@ func printConfig(ctx *boa.HookContext, p *Params, out io.Writer) error {
 			delete(values, name)
 		}
 	}
+	maps.Copy(values, p.SigningSettings.Audit())
 	return toml.NewEncoder(out).Encode(values)
 }
 
@@ -396,9 +407,9 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	if p.paymentsRequested() {
 		registry.SetWeiPerUSD(p.WeiPerUSD)
 		if p.RedeemerURL == nil {
-			redeemerKey, err = eth.OpenAccount(p.KeystoreDir(), p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile, p.Account)
+			redeemerKey, err = eth.OpenSigner(parent, p.signerConfig())
 			if err != nil {
-				return fmt.Errorf("open payment keystore (check --keystore-file or --data-dir and --account, and LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
+				return fmt.Errorf("open payment account (check --external-signer, or --keystore-file or --data-dir and --account, and LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
 			}
 		}
 		rpc, err := eth.NewRPC(p.RPCURL, nil)

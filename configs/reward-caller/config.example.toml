@@ -5,6 +5,8 @@ MetricsListen = "127.0.0.1:8943"
 # Account = "0xYOUR_DEDICATED_WALLET" # Only if this keystore holds several wallets; never an orchestrator key.
 KeystoreFile = "/run/secrets/livepeer-reward-caller-keystore.json"
 KeystorePasswordFile = "/run/secrets/livepeer-reward-caller-password"
+# Or keep the key in an external signer: set Account, omit the keystore settings. See docs/configuration.md.
+# ExternalSigner = "http://127.0.0.1:8550"
 RPCURLFile = "/run/secrets/livepeer-rpc-url"
 Orchestrators = ["0xYOUR_ORCHESTRATOR"]
 # Files containing credentials must be owner-only. Password bytes are exact.

@@ -17,9 +17,9 @@ import (
 )
 
 func signFile(ctx context.Context, p OperatorParams, d DisplayOptions, out io.Writer, path string, typed bool) error {
-	key, err := eth.OpenAccount(p.KeystoreDir(), p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile, p.Account)
+	key, err := eth.OpenSigner(ctx, p.signerConfig())
 	if err != nil {
-		return fmt.Errorf("open signing keystore (check --keystore-file or --data-dir and --account, and LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
+		return fmt.Errorf("open signing account (check --external-signer, or --keystore-file or --data-dir and --account, and LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

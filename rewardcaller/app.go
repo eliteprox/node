@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -47,6 +48,12 @@ type Params struct {
 	RewardMaxTxReplacements int             `default:"1" min:"0" descr:"Maximum fee replacements per transaction"`
 	RewardMaxFeePerGas      *uint256.Int    `descr:"Optional maximum fee in wei per gas"`
 	PrintConfig             bool            `optional:"true" boa:"noconfig,noenv" descr:"Print audited redacted TOML configuration"`
+
+	nodeconfig.SigningSettings
+}
+
+func (p Params) signerConfig() eth.SignerConfig {
+	return eth.SignerConfig{Account: p.Account, KeystoreDir: p.KeystoreDir(), KeystoreFile: p.KeystoreFile, KeystorePassword: p.KeystorePassword, KeystorePasswordFile: p.KeystorePasswordFile, ExternalSigner: p.ExternalSigner.Value, ExternalSignerTimeout: p.ExternalSignerTimeout}
 }
 
 // Validate checks the configuration without starting anything.
@@ -63,8 +70,11 @@ func (p Params) validate() ([]common.Address, error) {
 	if p.ChainID == nil || *p.ChainID == 0 || p.Controller == nil || *p.Controller == (common.Address{}) {
 		return nil, errors.New("reward caller requires chain-id and controller-address")
 	}
-	if p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
-		return nil, errors.New("reward caller requires a keystore password or password file")
+	if p.ExternalSigner.Value == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
+		return nil, errors.New("reward caller requires a keystore password or password file, or an external signer")
+	}
+	if err := p.signerConfig().Validate(); err != nil {
+		return nil, err
 	}
 	if !p.MetricsListen.IsValid() {
 		return nil, errors.New("metrics-listen requires an IP:port address")
@@ -114,7 +124,9 @@ func Root(out, errOut io.Writer) *cobra.Command {
 			return nil
 		}, RunFuncCtxE: func(ctx *boa.HookContext, p *Params, cmd *cobra.Command, _ []string) error {
 			if p.PrintConfig {
-				return toml.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"Network": p.Network, "MetricsListen": p.MetricsListen.String(), "Account": p.Account, "Orchestrators": p.Orchestrators, "ChainID": p.ChainID, "Controller": p.Controller, "PollInterval": p.PollInterval.String(), "RewardTxTimeout": p.RewardTxTimeout.String(), "RewardMaxTxReplacements": p.RewardMaxTxReplacements, "RewardMaxFeePerGas": p.RewardMaxFeePerGas})
+				values := map[string]any{"Network": p.Network, "MetricsListen": p.MetricsListen.String(), "Account": p.Account, "Orchestrators": p.Orchestrators, "ChainID": p.ChainID, "Controller": p.Controller, "PollInterval": p.PollInterval.String(), "RewardTxTimeout": p.RewardTxTimeout.String(), "RewardMaxTxReplacements": p.RewardMaxTxReplacements, "RewardMaxFeePerGas": p.RewardMaxFeePerGas}
+				maps.Copy(values, p.SigningSettings.Audit())
+				return toml.NewEncoder(cmd.OutOrStdout()).Encode(values)
 			}
 			return Serve(cmd.Context(), *p, cmd.ErrOrStderr())
 		}}, &p.ConfigFile).ToCobra()
@@ -139,7 +151,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(logOut, nil)).With("component", "reward-caller")
 	metrics := observability.New("reward-caller")
-	key, err := eth.OpenAccount(p.KeystoreDir(), p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile, p.Account)
+	key, err := eth.OpenSigner(ctx, p.signerConfig())
 	if err != nil {
 		return fmt.Errorf("open reward caller wallet: %w", err)
 	}

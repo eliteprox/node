@@ -73,15 +73,20 @@ func NewRPC(endpoint *url.URL, transport http.RoundTripper) (*RPC, error) {
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 	}
 	r := new(RPC)
-	client := &http.Client{Transport: boundedRPCTransport{transport, r}, Timeout: 15 * time.Second}
-	// Redirects can replay eth_sendRawTransaction POST bodies.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	rpc, err := gethrpc.DialOptions(context.Background(), endpoint.String(), gethrpc.WithHTTPClient(client))
+	rpc, client, err := dialJSONRPC(endpoint, boundedRPCTransport{transport, r}, 15*time.Second)
 	if err != nil {
 		return nil, errors.New("invalid Ethereum RPC endpoint")
 	}
 	r.ethereum, r.http = ethclient.NewClient(rpc), client
 	return r, nil
+}
+
+func dialJSONRPC(endpoint *url.URL, transport boundedRPCTransport, timeout time.Duration) (*gethrpc.Client, *http.Client, error) {
+	client := &http.Client{Transport: transport, Timeout: timeout}
+	// Redirects can replay eth_sendRawTransaction and signing POST bodies.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	rpc, err := gethrpc.DialOptions(context.Background(), endpoint.String(), gethrpc.WithHTTPClient(client))
+	return rpc, client, err
 }
 
 func (r *RPC) Close() {
@@ -94,11 +99,14 @@ var errRPCResponseLimit = errors.New("ethereum RPC response exceeds 1 MiB")
 // Bound the HTTP body before geth decodes it or includes it in an HTTP error.
 type boundedRPCTransport struct {
 	http.RoundTripper
-	rpc *RPC
+	rpc *RPC // Supplies the observer; nil for unobserved services.
 }
 
 func (t boundedRPCTransport) RoundTrip(request *http.Request) (response *http.Response, err error) {
-	observer := t.rpc.observer
+	var observer func(RPCObservation)
+	if t.rpc != nil {
+		observer = t.rpc.observer
+	}
 	var observed error
 	if observer != nil {
 		start := time.Now()

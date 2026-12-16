@@ -31,7 +31,7 @@ import (
 type Params struct {
 	ConfigFile string `name:"config" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables discovery"`
 	nodeconfig.Settings
-	Account                     *ethcommon.Address   `descr:"Keystore account address"`
+	Account                     *ethcommon.Address   `descr:"Signing account address"`
 	Kafka                       *KafkaConfig         `optional:"true"`
 	AuthWebhookHeadersFile      string               `basepath:"source" name:"auth-webhook-headers-file" secretfor:"AuthWebhookHeaders"`
 	AuthWebhook                 *url.URL             `name:"auth-webhook" optional:"true" secret:"true"`
@@ -64,6 +64,8 @@ type Params struct {
 	OrchestratorWebhookHeaders         Headers       `name:"orchestrator-webhook-headers" optional:"true" secret:"true"`
 	OrchestratorWebhookHeadersFile     string        `basepath:"source" name:"orchestrator-webhook-headers-file" secretfor:"OrchestratorWebhookHeaders"`
 	OrchestratorWebhookRefreshInterval time.Duration `name:"orchestrator-webhook-refresh-interval" default:"5m" descr:"Orchestrator webhook refresh interval; must be positive when enabled"`
+
+	nodeconfig.SigningSettings
 }
 
 func (p Params) payerPolicy() (pm.PayerPolicy, error) {
@@ -86,6 +88,10 @@ func (p Params) discoveryURLs() []*url.URL {
 	return urls
 }
 
+func (p Params) signerConfig() eth.SignerConfig {
+	return eth.SignerConfig{Account: p.Account, KeystoreDir: p.KeystoreDir(), KeystoreFile: p.KeystoreFile, KeystorePassword: p.KeystorePassword, KeystorePasswordFile: p.KeystorePasswordFile, ExternalSigner: p.ExternalSigner.Value, ExternalSignerTimeout: p.ExternalSignerTimeout}
+}
+
 func (p Params) Validate() error {
 	if err := validateDiscoveryPolling(p.DiscoveryRefreshInterval, p.DiscoveryMaxFailedRefreshes); err != nil {
 		return err
@@ -93,8 +99,11 @@ func (p Params) Validate() error {
 	if p.Network != "" && p.ChainID == nil {
 		return errors.New("--network (or LIVEPEER_SIGNER_NETWORK) requires an explicit --chain-id and --controller-address for custom networks")
 	}
-	if p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
-		return errors.New("keystore password is required: set LIVEPEER_SIGNER_KEYSTORE_PASSWORD or supply --keystore-password-file (or LIVEPEER_SIGNER_KEYSTORE_PASSWORD_FILE)")
+	if p.ExternalSigner.Value == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
+		return errors.New("keystore password is required: set LIVEPEER_SIGNER_KEYSTORE_PASSWORD or supply --keystore-password-file (or LIVEPEER_SIGNER_KEYSTORE_PASSWORD_FILE); or use --external-signer")
+	}
+	if err := p.signerConfig().Validate(); err != nil {
+		return err
 	}
 	if p.Kafka != nil {
 		if err := p.Kafka.Validate(); err != nil {
@@ -161,9 +170,9 @@ func serve(parent context.Context, p Params) error {
 	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
-	key, err := eth.OpenAccount(p.KeystoreDir(), p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile, p.Account)
+	key, err := eth.OpenSigner(ctx, p.signerConfig())
 	if err != nil {
-		return fmt.Errorf("open signer keystore (check --keystore-file or --data-dir and --account, and LIVEPEER_SIGNER_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
+		return fmt.Errorf("open signer account (check --external-signer, or --keystore-file or --data-dir and --account, and LIVEPEER_SIGNER_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
 	}
 	service := newService(key)
 	defer service.Close()
@@ -247,7 +256,7 @@ func serve(parent context.Context, p Params) error {
 		if err == nil {
 			service.observeFunds(funds, true)
 		}
-		if err != nil || pm.ValidatePayerFunds(funds) != nil || !service.pricePolicy.ready() || !producer.ready(ctx) {
+		if err != nil || pm.ValidatePayerFunds(funds) != nil || !service.pricePolicy.ready() || !producer.ready(ctx) || key.Ready(ctx) != nil {
 			http.Error(w, "signer payment dependencies unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -306,6 +315,10 @@ func Root(out, errOut io.Writer) *cobra.Command {
 	cmd := nodeconfig.Command("signer", nodeconfig.Mainnet, boa.Cmd[Params]{
 		Use: "livepeer-signer", Short: "Standalone remote signer", Version: version.String(),
 		Params: params, RejectUnknown: true,
+		InitFuncCtx: func(ctx *boa.HookContext, p *Params, _ *cobra.Command) error {
+			boa.Param(ctx, &p.KeystorePassword).SetRequiredFn(func() bool { return p.ExternalSigner.Value == nil })
+			return nil
+		},
 		PreValidateFuncCtx: func(ctx *boa.HookContext, p *Params, _ *cobra.Command, _ []string) error {
 			if p.Network == nodeconfig.Mainnet {
 				nodeconfig.Default(ctx, &p.ChainID, new(uint64(42161)))

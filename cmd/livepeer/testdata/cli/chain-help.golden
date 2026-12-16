@@ -23,20 +23,22 @@ Available Commands:
   token        Manage wallet LPT
 
 Flags:
-      --account string                  Account address to inspect or use for transactions; must match the keystore account when signing (env: LIVEPEER_CHAIN_ACCOUNT)
-      --chain-id uint                   Optional expected RPC chain ID (env: LIVEPEER_CHAIN_CHAIN_ID)
-  -c, --config string                   Configuration file; empty disables discovery (env: LIVEPEER_CHAIN_CONFIG) (default "config.toml")
-      --controller-address string       Livepeer Controller address (env: LIVEPEER_CHAIN_CONTROLLER_ADDRESS)
-      --data-dir string                 Component data directory; defaults to ~/.lpData/<network>/<component> (env: LIVEPEER_CHAIN_DATA_DIR) (default "$HOME/.lpData/arbitrum-one-mainnet/chain")
-  -k, --keystore-file string            Encrypted geth account JSON file (env: LIVEPEER_CHAIN_KEYSTORE_FILE)
-      --keystore-password-file string   Owner-only keystore password file (env: LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE)
-      --max-fee-per-gas string          Ceiling on the calculated transaction fee cap in wei per gas (env: LIVEPEER_CHAIN_MAX_FEE_PER_GAS)
-      --network string                  Network name (custom networks require explicit chain settings) (env: LIVEPEER_CHAIN_NETWORK) (default "arbitrum-one-mainnet")
-      --output string                    (default "text")
-  -p, --print-config[=true|false]       Print audited operator configuration and exit
-      --rpc-url-file string              (env: LIVEPEER_CHAIN_RPC_URL_FILE)
-  -h, --help[=true|false]               help for livepeer-chain
-  -v, --version[=true|false]            version for livepeer-chain
+      --account string                     Account address to inspect or use for transactions; must match the keystore account when signing (env: LIVEPEER_CHAIN_ACCOUNT)
+      --chain-id uint                      Optional expected RPC chain ID (env: LIVEPEER_CHAIN_CHAIN_ID)
+  -c, --config string                      Configuration file; empty disables discovery (env: LIVEPEER_CHAIN_CONFIG) (default "config.toml")
+      --controller-address string          Livepeer Controller address (env: LIVEPEER_CHAIN_CONTROLLER_ADDRESS)
+      --data-dir string                    Component data directory; defaults to ~/.lpData/<network>/<component> (env: LIVEPEER_CHAIN_DATA_DIR) (default "$HOME/.lpData/arbitrum-one-mainnet/chain")
+      --external-signer string             URL of a Web3Signer-compatible service that signs for account, replacing the keystore (env: LIVEPEER_CHAIN_EXTERNAL_SIGNER)
+      --external-signer-timeout duration   Maximum time for each external signer request (env: LIVEPEER_CHAIN_EXTERNAL_SIGNER_TIMEOUT) (default 10s)
+  -k, --keystore-file string               Encrypted geth account JSON file (env: LIVEPEER_CHAIN_KEYSTORE_FILE)
+      --keystore-password-file string      Owner-only keystore password file (env: LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE)
+      --max-fee-per-gas string             Ceiling on the calculated transaction fee cap in wei per gas (env: LIVEPEER_CHAIN_MAX_FEE_PER_GAS)
+      --network string                     Network name (custom networks require explicit chain settings) (env: LIVEPEER_CHAIN_NETWORK) (default "arbitrum-one-mainnet")
+      --output string                       (default "text")
+  -p, --print-config[=true|false]          Print audited operator configuration and exit
+      --rpc-url-file string                 (env: LIVEPEER_CHAIN_RPC_URL_FILE)
+  -h, --help[=true|false]                  help for livepeer-chain
+  -v, --version[=true|false]               version for livepeer-chain
 
 Use "livepeer-chain [command] --help" for more information about a command.
 

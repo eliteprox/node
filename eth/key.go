@@ -263,6 +263,9 @@ func openOwnerOnlyFile(path, label string) (*os.File, error) {
 
 func (k *Key) Address() ethcommon.Address { return crypto.PubkeyToAddress(k.private.PublicKey) }
 
+// Ready always succeeds: an opened key needs nothing else to sign.
+func (k *Key) Ready(context.Context) error { return nil }
+
 // Ethereum message signing and the 27/28 convention follow Yondon Fu's
 // go-livepeer/eth/accountmanager.go (3b52399fc7b9177460864207a68eb9f3d2f4ee57).
 func (k *Key) SignMessage(_ context.Context, message []byte) ([]byte, error) {

@@ -10,6 +10,8 @@ RPCURLFile = "/run/secrets/livepeer-chain-rpc-url"
 # KeystorePasswordFile = "/run/secrets/livepeer-chain-keystore-password"
 # Both files must be owner-only. One trailing LF or CRLF is stripped from the password file.
 # Or use LIVEPEER_CHAIN_KEYSTORE_PASSWORD and omit KeystorePasswordFile.
+# Or keep the key in an external signer: set Account, omit the keystore settings. See docs/configuration.md.
+# ExternalSigner = "http://127.0.0.1:8550"
 # Needed for --submit and local signing; see docs/configuration.md and docs/chain.md.
 # account create uses KeystoreFile as a new output path and the same password inputs.
 

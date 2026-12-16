@@ -11,12 +11,14 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/j0sh/boa/pkg/boa"
 	"github.com/livepeer/node/destination"
+	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/nodeconfig"
 )
 
 // OperatorParams is the persistent operator context shared by chain commands.
 type OperatorParams struct {
 	nodeconfig.PersistentSettings
+	nodeconfig.PersistentSigningSettings
 	RPCURL               *url.URL           `name:"rpc-url" secret:"true" optional:"true" persistent:"true"`
 	RPCURLFile           string             `basepath:"source" name:"rpc-url-file" secretfor:"RPCURL" persistent:"true"`
 	ChainID              *uint64            `min:"1" persistent:"true" descr:"Optional expected RPC chain ID"`
@@ -28,7 +30,14 @@ type OperatorParams struct {
 	MaxFeePerGas         *uint256.Int       `persistent:"true" descr:"Ceiling on the calculated transaction fee cap in wei per gas"`
 }
 
+func (p OperatorParams) signerConfig() eth.SignerConfig {
+	return eth.SignerConfig{Account: p.Account, KeystoreDir: p.KeystoreDir(), KeystoreFile: p.KeystoreFile, KeystorePassword: p.KeystorePassword, KeystorePasswordFile: p.KeystorePasswordFile, ExternalSigner: p.ExternalSigner.Value, ExternalSignerTimeout: p.ExternalSignerTimeout}
+}
+
 func (p OperatorParams) Validate() error {
+	if err := p.signerConfig().Validate(); err != nil {
+		return err
+	}
 	if p.Network != "" && p.ChainID == nil {
 		return errors.New("--network (or LIVEPEER_CHAIN_NETWORK) requires an explicit --chain-id and --controller-address for custom networks")
 	}
@@ -56,7 +65,11 @@ func (p OperatorParams) printConfig(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = out.Write(data)
+	signing, err := toml.Marshal(p.SigningSettings.Audit())
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(data, signing...))
 	return err
 }
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
@@ -61,6 +62,12 @@ func TestLocalSigning(t *testing.T) {
 			public, err := crypto.SigToPub(hash, sig)
 			require.NoError(t, err)
 			require.Equal(t, key.Address(), crypto.PubkeyToAddress(*public))
+			local := output.String()
+			output.Reset()
+			p := OperatorParams{Account: new(key.Address())}
+			p.ExternalSigner.Value, p.ExternalSignerTimeout = test.NewExternalSigner(t).URL, time.Second
+			require.NoError(t, signFile(t.Context(), p, DisplayOptions{Output: "json"}, &output, path, tc.typed))
+			require.Equal(t, local, output.String(), "an external signer must produce the same result")
 		})
 	}
 	for _, data := range []string{`null`, `{}`, `{"types":{},"primaryType":"Unknown"}`, typed + ` {}`, strings.Replace(typed, `"primaryType":"Mail"`, `"primaryType":"Missing"`, 1), strings.Replace(typed, `"domain":{"name":"Ether Mail","version":"1","chainId":1,"verifyingContract":"0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"}`, `"domain":null`, 1), strings.Replace(typed, `"Hello, Bob!"`, `100`, 1)} {

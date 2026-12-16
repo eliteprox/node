@@ -33,14 +33,19 @@ func TestPaymentEncoding(t *testing.T) {
 	s, info := testService(t)
 	s.key = key
 	info.Auth.Expiration = 1900000000
+	service := test.NewExternalSigner(t)
+	external, err := eth.OpenExternalSigner(t.Context(), service.URL, service.Address, time.Second)
+	require.NoError(t, err)
 	for _, kind := range []string{"fixed", "live"} {
 		t.Run(kind, func(t *testing.T) {
 			draft, err := s.preparePayment(t.Context(), kind, info.Auth.SessionID, info, paymentState{}, -1, time.Now())
 			require.NoError(t, err)
-			signed, err := draft.Sign(t.Context(), key, nil)
-			require.NoError(t, err)
-			require.Equal(t, fixtures[kind].Payment, signed.Payment)
-			require.Equal(t, fixtures[kind].SegCreds, signed.SegCreds)
+			for _, signer := range []eth.Signer{key, external} {
+				signed, err := draft.Sign(t.Context(), signer, nil)
+				require.NoError(t, err)
+				require.Equal(t, fixtures[kind].Payment, signed.Payment)
+				require.Equal(t, fixtures[kind].SegCreds, signed.SegCreds)
+			}
 		})
 	}
 }

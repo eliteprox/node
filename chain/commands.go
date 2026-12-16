@@ -41,8 +41,8 @@ func executeActions(ctx context.Context, operator OperatorParams, display Displa
 	if tx.GasLimit != nil && *tx.GasLimit == 0 {
 		return errors.New("--gas-limit must be positive")
 	}
-	if tx.Submit && operator.KeystorePassword == nil && operator.KeystorePasswordFile == "" {
-		return errors.New("--submit requires LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file (or LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE)")
+	if tx.Submit && operator.ExternalSigner.Value == nil && operator.KeystorePassword == nil && operator.KeystorePasswordFile == "" {
+		return errors.New("--submit requires LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file (or LIVEPEER_CHAIN_KEYSTORE_PASSWORD_FILE), or --external-signer")
 	}
 	from, err := operator.account()
 	if err != nil {
@@ -50,9 +50,11 @@ func executeActions(ctx context.Context, operator OperatorParams, display Displa
 	}
 	var key eth.Signer
 	if tx.Submit {
-		key, err = eth.OpenAccount(operator.KeystoreDir(), operator.KeystoreFile, operator.KeystorePassword, operator.KeystorePasswordFile, &from)
+		config := operator.signerConfig()
+		config.Account = &from
+		key, err = eth.OpenSigner(ctx, config)
 		if err != nil {
-			return fmt.Errorf("open chain keystore (check --keystore-file or --data-dir and --account, and LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
+			return fmt.Errorf("open chain account (check --external-signer, or --keystore-file or --data-dir and --account, and LIVEPEER_CHAIN_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
 		}
 	}
 	rpc, chainID, err := checkedClient(ctx, operator)

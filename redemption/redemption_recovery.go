@@ -214,6 +214,11 @@ func (r *redemptionRecovery) recordResult(ctx context.Context, result *eth.Trans
 	if errors.Is(result.Error(), context.Canceled) || errors.Is(result.Error(), eth.ErrReceiptUnavailable) || errors.Is(result.Error(), errReplacementDeferred) {
 		return nil
 	}
+	if errors.Is(result.Error(), eth.ErrReplacementUnsigned) {
+		// Retrying the ticket would spend a new nonce while the original can still
+		// land. Keep monitoring it, and report the signer failure.
+		return result.Error()
+	}
 	phase := "mined"
 	var message any
 	if result.Error() != nil && !errors.Is(result.Error(), eth.ErrReplacingMinedTx) {

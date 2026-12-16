@@ -7,6 +7,8 @@ RedeemerDB = "tickets.sqlite"
 # Account = "0xYOUR_DEDICATED_WALLET" # Select among shared keystore accounts.
 KeystoreFile = "/run/secrets/livepeer-redeemer-keystore.json"
 KeystorePasswordFile = "/run/secrets/livepeer-redeemer-password"
+# Or keep the key in an external signer: set Account, omit the keystore settings. See docs/configuration.md.
+# ExternalSigner = "http://127.0.0.1:8550"
 RPCURLFile = "/run/secrets/livepeer-rpc-url"
 # Optional per-request authorization; sends request headers and the ticket.
 # AuthWebhookFile = "/run/secrets/livepeer-redeemer-auth-url"

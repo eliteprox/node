@@ -114,8 +114,9 @@ file for a keystore without a password. If the password itself ends with a
 newline, set `LIVEPEER_<COMPONENT>_KEYSTORE_PASSWORD` to the exact password and
 omit `KeystorePasswordFile`.
 
-Signer, redeemer, reward caller, and orchestrators redeeming locally require these credentials
-at startup; chain needs them for submissions and local signing. Credential
+Unless they use an [external signer](#use-an-external-signer), signer, redeemer,
+reward caller, and orchestrators redeeming locally require these credentials at
+startup; chain needs them for submissions and local signing. Credential
 changes require a restart or a new chain invocation.
 
 The signer account is the payer, supplying the TicketBroker deposit and reserve.
@@ -127,11 +128,40 @@ are retried automatically.
 See [transaction recovery](payment-recovery.md).
 
 For remote redemption, configure wallet credentials and transaction options on
-the redeemer. In the orchestrator configuration, omit `Account`, `KeystoreFile`,
-`KeystorePasswordFile`, `RedeemerTxTimeout`, `RedeemerMaxTxReplacements`, and
-`RedeemerMaxFeePerGas`, and unset `LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD` if set.
+the redeemer. In the orchestrator configuration, omit `Account`,
+`ExternalSigner`, `KeystoreFile`, `KeystorePasswordFile`, `RedeemerTxTimeout`,
+`RedeemerMaxTxReplacements`, and `RedeemerMaxFeePerGas`, and unset `LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD` if set.
 The orchestrator still needs its RPC, ticket, pricing, and database settings;
 see [redeemer setup](redeemer.md#connect-an-orchestrator).
+
+### Use an external signer
+
+Chain, signer, redeemer, reward caller, and orchestrators redeeming locally can
+sign through a separate service instead of a keystore, so the key stays out of
+the node process. Use any service with Web3Signer's `eth_accounts`, `eth_sign`,
+`eth_signTypedData`, and `eth_signTransaction` methods, such as
+[external-signer](https://github.com/livepeer/external-signer), which keeps keys
+in Turnkey:
+
+```toml
+Account = "0xYOUR_ACCOUNT"
+ExternalSigner = "http://127.0.0.1:8550"
+# ExternalSignerTimeout = "10s"
+```
+
+`Account` is required, and keystore settings must be omitted. The service must be
+running and serve that account before the component starts. Node still chooses
+nonces and fees and broadcasts transactions. It uses a result only if the
+signature is from `Account` and covers exactly what was requested.
+
+Anyone who can reach the service can sign with the account, so keep it on
+loopback or a private network. The URL is ordinary configuration: it must not
+contain credentials, a query, or a fragment. Errors from the service are reported
+by code only; see its own log for the reason.
+
+A payment needs one signature for each ticket, at most 100, and two more. Give the
+signer component a service that signs messages without a slow or metered remote
+call. The other components sign only occasional transactions.
 
 ### Prepare a keystore
 

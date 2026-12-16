@@ -4,8 +4,9 @@ A redeemer accepts winning tickets from orchestrators and submits them onchain.
 Its wallet pays gas; each ticket's recipient receives the proceeds. The wallet
 must not be an onchain orchestrator. Fund it with a small amount of ETH.
 
-Configure the wallet's keystore, RPC connection, and persistent storage using
-[the example configuration](../configs/redeemer/config.example.toml), then run:
+Configure the wallet's keystore or
+[external signer](configuration.md#use-an-external-signer), RPC connection, and
+persistent storage using [the example configuration](../configs/redeemer/config.example.toml), then run:
 
 ```sh
 livepeer redeemer --config /etc/livepeer/redeemer.toml
