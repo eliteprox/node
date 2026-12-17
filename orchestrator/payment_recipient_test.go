@@ -101,7 +101,12 @@ func newRecipientTestEngine(t *testing.T) (*PaymentEngine, *recipientTestChain, 
 
 func issueRecipientParams(t *testing.T, e *PaymentEngine, key *ecdsa.PrivateKey) wire.OrchestratorInfo {
 	t.Helper()
-	challenge, err := e.MakeChallenge(t.Context(), "runner", "session", crypto.PubkeyToAddress(key.PublicKey), 9, "fixed", "https://orch.example")
+	return issueRecipientParamsForManifest(t, e, key, "session")
+}
+
+func issueRecipientParamsForManifest(t *testing.T, e *PaymentEngine, key *ecdsa.PrivateKey, manifest string) wire.OrchestratorInfo {
+	t.Helper()
+	challenge, err := e.MakeChallenge(t.Context(), "runner", manifest, crypto.PubkeyToAddress(key.PublicKey), 9, "fixed", "https://orch.example")
 	require.NoError(t, err)
 	encoded, err := base64.StdEncoding.DecodeString(challenge.PaymentParams)
 	require.NoError(t, err)
@@ -139,6 +144,31 @@ func receiveRecipientPayment(t *testing.T, e *PaymentEngine, key *ecdsa.PrivateK
 	payment, segment := recipientPayment(t, key, info, nonces...)
 	_, _, err := e.Receive(t.Context(), "runner", info.Auth.SessionID, base64.StdEncoding.EncodeToString(wire.EncodePayment(payment)), base64.StdEncoding.EncodeToString(wire.EncodeSegData(segment)))
 	return err
+}
+
+func requireReplayNonces(t *testing.T, e *PaymentEngine, info wire.OrchestratorInfo, nonces ...uint32) {
+	t.Helper()
+	var expected ticketNonceBitmap
+	for _, nonce := range nonces {
+		require.True(t, expected.add(nonce))
+	}
+	record := e.replayRecords[ethcommon.BytesToHash(info.TicketParams.RecipientRandHash)]
+	require.NotNil(t, record)
+	require.Equal(t, expected, record.nonces)
+}
+
+// Seed the cache at capacity without signing and storing thousands of receipts.
+func fillReplayCache(t *testing.T, e *PaymentEngine, payer ethcommon.Address, expiry *big.Int, count int) {
+	t.Helper()
+	var batch ticketNonceBitmap
+	require.True(t, batch.add(1))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	start := len(e.replayRecords) + 1
+	for i := range count {
+		hash := ethcommon.BigToHash(big.NewInt(int64(start + i)))
+		e.rememberPaymentNoncesLocked(payer, hash, expiry, &batch)
+	}
 }
 
 func TestRecipientHMACExpirationCopies(t *testing.T) {
@@ -438,7 +468,7 @@ func TestRejectedDirectObservationsKeepReplayGuards(t *testing.T) {
 	require.ErrorIs(t, e.observeSnapshot(head), eth.ErrObservationUnavailable, "the competing hashes disqualify both heads")
 	require.Equal(t, big.NewInt(50), e.lastSeenBlock)
 	require.Equal(t, head.Number, e.lastDirectBlock)
-	require.Equal(t, 1, e.nonceCount)
+	requireReplayNonces(t, e, info, 1)
 }
 
 func requireNoRecipientCredit(t *testing.T, e *PaymentEngine, payer ethcommon.Address) {
@@ -449,7 +479,8 @@ func requireNoRecipientCredit(t *testing.T, e *PaymentEngine, payer ethcommon.Ad
 	count, err := e.store.WinningTicketCount(payer)
 	require.NoError(t, err)
 	require.Zero(t, count)
-	require.Zero(t, e.nonceCount)
+	require.Empty(t, e.replayRecords)
+	require.Empty(t, e.replayCountByPayer)
 }
 
 func TestPaymentExpiryWindow(t *testing.T) {
@@ -461,14 +492,135 @@ func TestPaymentExpiryWindow(t *testing.T) {
 	require.False(t, paymentExpiryInWindow(big.NewInt(90), observed, big.NewInt(90)))
 }
 
+func TestRecipientNonceBitmapRejectsReplaysBeforeChainReads(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	info := issueRecipientParams(t, e, key)
+	var calls int
+	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+		calls++
+		return funds, nil
+	}
+	for _, nonces := range [][]uint32{{0}, {600}, {7, 8, 7}} {
+		require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, nonces...), ErrInvalidPayment)
+	}
+	require.Zero(t, calls)
+	requireNoRecipientCredit(t, e, crypto.PubkeyToAddress(key.PublicKey))
+
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 599, 8))
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1, 7))
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 599, 2), ErrInvalidPayment)
+	require.Equal(t, 2, calls, "a replay must bypass the chain read")
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 2), "a mixed replay must leave the fresh nonce usable")
+	requireReplayNonces(t, e, info, 1, 2, 7, 8, 599)
+}
+
+func TestRecipientPayerReplayCapacityAcrossQuotes(t *testing.T) {
+	e, chain, key, _ := newRecipientTestEngine(t)
+	payer := crypto.PubkeyToAddress(key.PublicKey)
+	old := issueRecipientParams(t, e, key)
+	require.NoError(t, receiveRecipientPayment(t, e, key, old, 1))
+	oldExpiry := new(big.Int).SetBytes(old.TicketParams.ExpirationBlock)
+	fillReplayCache(t, e, payer, oldExpiry, maxPaymentReplayRecordsPerPayer-2)
+
+	chain.block++
+	newer := issueRecipientParamsForManifest(t, e, key, "second-session")
+	require.NoError(t, receiveRecipientPayment(t, e, key, newer, 1))
+	_, err := e.RefreshChallenge(t.Context(), old.Auth.SessionID, payer, "https://orch.example")
+	require.NoError(t, err)
+	refreshed, err := e.ChallengeInfo(old.Auth.SessionID)
+	require.NoError(t, err)
+	otherSession := issueRecipientParamsForManifest(t, e, key, "third-session")
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, refreshed, 1), errPayerReplayCapacity)
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, otherSession, 1), errPayerReplayCapacity)
+	require.NoError(t, receiveRecipientPayment(t, e, key, old, 2))
+	requireReplayNonces(t, e, old, 1, 2)
+	require.Equal(t, maxPaymentReplayRecordsPerPayer, e.replayCountByPayer[payer])
+
+	otherKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	otherPayer := issueRecipientParamsForManifest(t, e, otherKey, "other-payer")
+	require.NoError(t, receiveRecipientPayment(t, e, otherKey, otherPayer, 1))
+
+	chain.block = oldExpiry.Int64()
+	require.NoError(t, receiveRecipientPayment(t, e, key, refreshed, 1), "the receipt's chain observation should free expired capacity")
+	require.Len(t, e.replayRecords, 3)
+	require.Len(t, e.replayByExpiry, 1)
+	require.Equal(t, 2, e.replayCountByPayer[payer])
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, newer, 1), ErrInvalidPayment)
+	chain.block--
+	require.ErrorIs(t, receiveRecipientPayment(t, e, key, old, 3), ErrInvalidPayment)
+	requireReplayNonces(t, e, refreshed, 1)
+	requireReplayNonces(t, e, otherPayer, 1)
+}
+
+func TestRecipientConcurrentReceiptsAtPayerReplayCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sameQuote    bool
+		wantAccepted int
+	}{
+		{name: "distinct quotes", wantAccepted: 1},
+		{name: "disjoint batches on one quote", sameQuote: true, wantAccepted: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, chain, key, _ := newRecipientTestEngine(t)
+			payer := crypto.PubkeyToAddress(key.PublicKey)
+			first := issueRecipientParams(t, e, key)
+			second := first
+			if !tc.sameQuote {
+				second = issueRecipientParamsForManifest(t, e, key, "second-session")
+			}
+			fillReplayCache(t, e, payer, new(big.Int).SetBytes(first.TicketParams.ExpirationBlock), maxPaymentReplayRecordsPerPayer-1)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			checkedCapacity := make(chan struct{})
+			chain.onActiveCheck = func() {
+				select {
+				case checkedCapacity <- struct{}{}:
+				case <-checkedCapacity:
+				case <-ctx.Done():
+				}
+			}
+			results := make(chan error, 2)
+			for i, info := range []wire.OrchestratorInfo{first, second} {
+				payment, segment := recipientPayment(t, key, info, uint32(i+1))
+				paymentHeader := base64.StdEncoding.EncodeToString(wire.EncodePayment(payment))
+				segmentHeader := base64.StdEncoding.EncodeToString(wire.EncodeSegData(segment))
+				go func() {
+					_, _, err := e.Receive(ctx, "runner", info.Auth.SessionID, paymentHeader, segmentHeader)
+					results <- err
+				}()
+			}
+			var accepted int
+			for range 2 {
+				if err := <-results; err == nil {
+					accepted++
+				} else {
+					require.ErrorIs(t, err, errPayerReplayCapacity)
+				}
+			}
+			require.NoError(t, ctx.Err(), "both receipts should pass the initial capacity check")
+			require.Equal(t, tc.wantAccepted, accepted)
+			require.Len(t, e.replayRecords, maxPaymentReplayRecordsPerPayer)
+			require.Equal(t, maxPaymentReplayRecordsPerPayer, e.replayCountByPayer[payer])
+			if tc.sameQuote {
+				requireReplayNonces(t, e, first, 1, 2)
+				balance, err := e.Balance(first.Auth.SessionID)
+				require.NoError(t, err)
+				expected := new(big.Rat).SetFrac(new(big.Int).Mul(e.faceValue, e.winProb), maxWinProb)
+				require.Zero(t, balance.Cmp(expected.Mul(expected, big.NewRat(2, 1))))
+			}
+		})
+	}
+}
+
 func TestRecipientBatchReplayAndExpiry(t *testing.T) {
 	e, chain, key, _ := newRecipientTestEngine(t)
 	e.metrics = observability.New("orchestrator")
 	chain.roundLength = 80
 	info := issueRecipientParams(t, e, key)
-	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1, 1), ErrInvalidPayment)
-	requireNoRecipientCredit(t, e, crypto.PubkeyToAddress(key.PublicKey))
-	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1), "a failed batch must not consume nonces")
+	require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
 	balance, err := e.Balance("session")
 	require.NoError(t, err)
 	balance.SetInt64(-1)
@@ -498,8 +650,9 @@ func TestRecipientBatchReplayAndExpiry(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidPayment)
 	chain.block = 90
 	require.NoError(t, e.PruneControlState(t.Context()))
-	require.Empty(t, e.ticketNonces)
-	require.Zero(t, e.nonceCount)
+	require.Empty(t, e.replayRecords)
+	require.Empty(t, e.replayCountByPayer)
+	require.Empty(t, e.replayByExpiry)
 	chain.block = 89
 	require.ErrorIs(t, receiveRecipientPayment(t, e, key, info, 1), ErrInvalidPayment, "a backward observation cannot revive pruned replay state")
 	chain.block = 90
@@ -568,7 +721,7 @@ func TestRecipientConcurrentReplay(t *testing.T) {
 	require.EqualValues(t, 2, test.MetricSum(t, e.metrics.Registry, "payment_tickets_total", map[string]string{"kind": "accepted"}))
 	require.EqualValues(t, 2, test.MetricSum(t, e.metrics.Registry, "payment_tickets_total", map[string]string{"kind": "winning"}))
 	require.Positive(t, test.MetricSum(t, e.metrics.Registry, "payment_credit_eth_total", nil))
-	require.Equal(t, 2, e.nonceCount)
+	requireReplayNonces(t, e, info, 1, 2)
 	count, err := e.store.WinningTicketCount(crypto.PubkeyToAddress(key.PublicKey))
 	require.NoError(t, err)
 	require.Equal(t, 2, count)
@@ -636,7 +789,7 @@ func TestRecipientStorageFailureDoesNotPublishCreditOrConsumeNonces(t *testing.T
 
 func TestPaidFailureOutcomes(t *testing.T) {
 	for _, cause := range []string{
-		"funding", "withdrawal", "face_value", "liability", "capacity", "queue capacity", "rpc", "storage",
+		"funding", "withdrawal", "face_value", "liability", "capacity", "payer replay capacity", "queue capacity", "rpc", "storage",
 		"cancelled", "unhashed segment", "tampered hash", "challenge snapshot",
 		"challenge active", "challenge cancelled", "challenge timeout", "challenge capacity",
 	} {
@@ -650,10 +803,28 @@ func TestPaidFailureOutcomes(t *testing.T) {
 			info := issueRecipientParams(t, e, key)
 			nonces := []uint32{1}
 			operation, outcome, appOutcome := "receive", "rejected", "rejected"
+			var replayExpiry *big.Int
 			switch cause {
 			case "capacity":
-				e.nonceCount = 1000000
+				require.NoError(t, receiveRecipientPayment(t, e, key, info, 1))
+				replayExpiry = new(big.Int).SetBytes(info.TicketParams.ExpirationBlock)
+				for remaining := maxPaymentReplayRecords - 1; remaining > 0; {
+					count := min(remaining, maxPaymentReplayRecordsPerPayer)
+					payer := ethcommon.BigToAddress(big.NewInt(int64(remaining)))
+					fillReplayCache(t, e, payer, replayExpiry, count)
+					remaining -= count
+				}
+				require.NoError(t, receiveRecipientPayment(t, e, key, info, 2), "an existing record can accept fresh nonces at global capacity")
+				chain.block++
+				info = issueRecipientParams(t, e, key)
 				outcome, appOutcome = "capacity", "capacity"
+			case "payer replay capacity":
+				payer := crypto.PubkeyToAddress(key.PublicKey)
+				replayExpiry = new(big.Int).SetBytes(info.TicketParams.ExpirationBlock)
+				fillReplayCache(t, e, payer, replayExpiry, maxPaymentReplayRecordsPerPayer)
+				chain.block++
+				info = issueRecipientParams(t, e, key)
+				outcome, appOutcome = "payer_replay_capacity", "capacity"
 			case "queue capacity":
 				require.NoError(t, e.store.Bind(t.Context(), redemption.Binding{ChainID: "1", Controller: ethcommon.HexToAddress("0x1000"), Role: "orchestrator", Destination: "chain"}, redemption.Limits{Pending: 1, PerRecipient: 1}, nil))
 				nonces = []uint32{1, 2}
@@ -709,9 +880,15 @@ func TestPaidFailureOutcomes(t *testing.T) {
 			if cause == "capacity" || cause == "queue capacity" {
 				status = 503
 			}
+			if cause == "payer replay capacity" {
+				status = 429
+			}
 			request := httptest.NewRequest("POST", "/apps/runner/app", nil)
 			if operation == "receive" {
 				payment, segment := recipientPayment(t, key, info, nonces...)
+				if replayExpiry != nil {
+					payment.PayerParams[0].Sig = make([]byte, 65)
+				}
 				if cause == "unhashed segment" {
 					flatten := append(append([]byte(info.Auth.SessionID), make([]byte, 32)...), segment.Hash...)
 					signature, err := crypto.Sign(accounts.TextHash(flatten), key)
@@ -741,8 +918,14 @@ func TestPaidFailureOutcomes(t *testing.T) {
 			require.Equal(t, beforeDuration+1, test.MetricSum(t, e.metrics.Registry, "payment_operation_duration_seconds", map[string]string{"operation": operation}))
 			require.EqualValues(t, 1, test.MetricSum(t, e.metrics.Registry, "app_calls_total", map[string]string{"outcome": appOutcome}))
 			require.Zero(t, test.MetricSum(t, e.metrics.Registry, "upstream_requests_total", nil))
+			if replayExpiry != nil {
+				chain.block = replayExpiry.Int64()
+				require.NoError(t, receiveRecipientPayment(t, e, key, info, nonces...), "a valid payment can retry after records expire")
+				require.Len(t, e.replayRecords, 1)
+				require.Len(t, e.replayCountByPayer, 1)
+			}
 			if cause == "queue capacity" {
-				require.Zero(t, e.nonceCount)
+				require.Empty(t, e.replayRecords)
 				binding, err := e.store.Binding(t.Context())
 				require.NoError(t, err)
 				require.NoError(t, e.store.Bind(t.Context(), binding, redemption.Limits{Pending: 2, PerRecipient: 2}, nil))
@@ -877,7 +1060,6 @@ func TestPaymentsAndReadinessUseObservedRecipient(t *testing.T) {
 	require.Zero(t, f.Stats().Calls["BondingManager.isActiveTranscoder"], "warm challenge, receipt, and readiness activity must be local")
 	before, err := e.Balance("session")
 	require.NoError(t, err)
-	beforeNonces := e.nonceCount
 	ready.chain, ready.active = true, true // Simulate the preceding periodic check.
 	f.Update(func(s *test.ChainState) {
 		s.Parent, s.Hash = s.Hash, ethcommon.HexToHash("0xfeed")
@@ -896,7 +1078,7 @@ func TestPaymentsAndReadinessUseObservedRecipient(t *testing.T) {
 	after, err := e.Balance("session")
 	require.NoError(t, err)
 	require.Equal(t, before.RatString(), after.RatString())
-	require.Equal(t, beforeNonces, e.nonceCount, "unavailable activity must not consume replay guards")
+	requireReplayNonces(t, e, info, 1)
 	require.Zero(t, f.Stats().Calls["BondingManager.isActiveTranscoder"], "unknown state must refuse without a request-triggered retry")
 }
 
@@ -974,7 +1156,7 @@ func TestAdaptiveReceiptChecksActualBatchAndConsumesOverflowNonces(t *testing.T)
 	count, err := e.store.WinningTicketCount(payer)
 	require.NoError(t, err)
 	require.Zero(t, count)
-	require.Equal(t, 5, e.nonceCount)
+	requireReplayNonces(t, e, info, append(winners[:3:3], losers[:2]...)...)
 	require.EqualValues(t, 3, test.MetricSum(t, e.metrics.Registry, "payment_collateral_rejections_total", map[string]string{"reason": "batch_risk"}))
 	require.EqualValues(t, 1, test.MetricSum(t, e.metrics.Registry, "payment_collateral_rejections_total", map[string]string{"reason": "winning_payout"}))
 

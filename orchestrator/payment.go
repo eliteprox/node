@@ -82,6 +82,9 @@ func (s *Server) paidReceipt(w http.ResponseWriter, r *http.Request, appID strin
 		if errors.Is(err, errPaymentTicketCapacity) {
 			status = http.StatusServiceUnavailable
 		}
+		if errors.Is(err, errPayerReplayCapacity) {
+			status = http.StatusTooManyRequests
+		}
 		fail(w, status, err.Error())
 		return "", false
 	}

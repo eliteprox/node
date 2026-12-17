@@ -199,6 +199,9 @@ Paid `/readyz` returns 503 until payment dependencies and the redemption worker
 are ready. See [metrics and operational events](metrics.md) for requirements,
 app/runner measurements, queue monitoring, and scrape/query examples.
 
+Ticket payments can return HTTP 503 at the node-wide replay limit of 100,000
+live records or HTTP 429 at the per-payer limit of 1,000.
+
 The registry accepts up to 256 runners, 1,024 retained apps per runner, 1,024 apps
 globally (including draining apps), and 10,000 sessions, with 25 generated
 proxies per session. Control requests have 64 admission slots and a five-second

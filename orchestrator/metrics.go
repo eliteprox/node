@@ -233,6 +233,8 @@ func paymentOutcome(err error) string {
 	switch {
 	case errors.Is(err, errPaymentSessionCapacity), errors.Is(err, errPaymentTicketCapacity):
 		return "capacity"
+	case errors.Is(err, errPayerReplayCapacity):
+		return "payer_replay_capacity"
 	case errors.Is(err, ErrFixedAlreadyCharged):
 		return "already_charged"
 	case errors.Is(err, ErrInsufficientBalance):
@@ -252,7 +254,7 @@ func paymentAppOutcome(err error) string {
 		return "rejected"
 	case "cancelled":
 		return "client_cancelled"
-	case "capacity":
+	case "capacity", "payer_replay_capacity":
 		return "capacity"
 	default:
 		return "error"

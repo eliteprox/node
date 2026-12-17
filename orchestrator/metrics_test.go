@@ -93,12 +93,15 @@ func TestPaidReadinessUsesCurrentPublication(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "invalidated admission must roll back its ticket insert")
 	captured := make(chan struct{})
-	e := &PaymentEngine{lastSeenBlock: new(big.Int).Set(snapshot.Block), nonceCount: 1, ticketNonces: map[string]*recipientNonces{"r": {nonceSeen: map[uint32]bool{1: true}, expirationBlock: new(big.Int).Add(snapshot.Block, big.NewInt(1))}}}
-	e.chain = snapshotReader{read: func(ctx context.Context) (pm.ChainSnapshot, error) {
+	reader := snapshotReader{read: func(ctx context.Context) (pm.ChainSnapshot, error) {
 		s, err := o.Snapshot(ctx)
 		close(captured)
 		return s, err
 	}}
+	e, err := newPaymentEngine(store, reader, ticket.Recipient, ticket.FaceValue)
+	require.NoError(t, err)
+	e.lastSeenBlock.Set(snapshot.Block)
+	fillReplayCache(t, e, ticket.PayerAddress, new(big.Int).Add(snapshot.Block, big.NewInt(1)), 1)
 	e.mu.Lock()
 	pruned := make(chan error, 1)
 	go func() { pruned <- e.PruneControlState(t.Context()) }()
@@ -112,8 +115,8 @@ func TestPaidReadinessUsesCurrentPublication(t *testing.T) {
 	e.mu.Unlock()
 	require.ErrorIs(t, <-pruned, eth.ErrObservationUnavailable)
 	require.Equal(t, snapshot.Block, e.lastSeenBlock)
-	require.Len(t, e.ticketNonces, 1)
-	require.Equal(t, 1, e.nonceCount)
+	require.Len(t, e.replayRecords, 1)
+	require.Equal(t, 1, e.replayCountByPayer[ticket.PayerAddress])
 	direct.Observer = o
 	p.check(t.Context(), store, direct, &PaymentEngine{recipient: ticket.Recipient}, observability.New("orchestrator"), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.True(t, p.storage, "chain unavailability must not mark healthy storage unavailable")

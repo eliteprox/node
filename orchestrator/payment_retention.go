@@ -10,30 +10,94 @@ import (
 	"github.com/livepeer/node/pm"
 )
 
-// Ported from go-livepeer/pm/recipient.go's senderNonces. A restart rotates the
-// recipient key, so parameters from a prior lifetime cannot authenticate.
-// Originally by Yondon Fu, with expiry cleanup by Nico Vergauwen
-// (7a7c656e2fffcc03ee77cece1b05d91dde3162a9) and map maintenance by Ivan Poleshchuk
-// (d3a7d7ddacca48a52ec9e506cfd9fe4b8e742ae4).
-type recipientNonces struct {
-	nonceSeen       map[uint32]bool
-	expirationBlock *big.Int
+const (
+	ticketNonceLimit                = 600
+	maxPaymentReplayRecords         = 100_000
+	maxPaymentReplayRecordsPerPayer = 1_000
+)
+
+type ticketNonceBitmap [ticketNonceLimit / 8]byte
+
+// add returns false for an invalid or already present nonce.
+func (b *ticketNonceBitmap) add(nonce uint32) bool {
+	if nonce == 0 || nonce >= ticketNonceLimit {
+		return false
+	}
+	index, mask := nonce/8, byte(1<<(nonce%8))
+	if b[index]&mask != 0 {
+		return false
+	}
+	b[index] |= mask
+	return true
 }
 
-// observeBlock performs the upstream nonce cleanup at parameter expiry. Keep
-// expiry monotonic within a recipient lifetime so a backward chain observation
-// cannot revive parameters whose replay guards have already been removed.
+func (b *ticketNonceBitmap) overlaps(other *ticketNonceBitmap) bool {
+	for i := range b {
+		if b[i]&other[i] != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type paymentReplayRecord struct {
+	payer  ethcommon.Address
+	nonces ticketNonceBitmap
+}
+
+// Caller holds e.mu. Additional nonces in an existing record use the same bitmap.
+func (e *PaymentEngine) checkReplayCapacityLocked(payer ethcommon.Address, randHash ethcommon.Hash) error {
+	if e.replayRecords[randHash] != nil {
+		return nil
+	}
+	if len(e.replayRecords) >= maxPaymentReplayRecords {
+		return errPaymentTicketCapacity
+	}
+	if e.replayCountByPayer[payer] >= maxPaymentReplayRecordsPerPayer {
+		return errPayerReplayCapacity
+	}
+	return nil
+}
+
+// Caller holds e.mu and has checked replay capacity and expiry.
+func (e *PaymentEngine) rememberPaymentNoncesLocked(payer ethcommon.Address, randHash ethcommon.Hash, expiry *big.Int, batch *ticketNonceBitmap) {
+	if record := e.replayRecords[randHash]; record != nil {
+		for i, bits := range batch {
+			record.nonces[i] |= bits
+		}
+		return
+	}
+	e.replayRecords[randHash] = &paymentReplayRecord{payer: payer, nonces: *batch}
+	e.replayCountByPayer[payer]++
+	block := ethcommon.BigToHash(expiry)
+	e.replayByExpiry[block] = append(e.replayByExpiry[block], randHash)
+}
+
+// observeBlock expires replay records. Valid records can expire in at most
+// paymentChallengeLifetime distinct blocks. Keep the watermark monotonic so
+// earlier observations cannot revive parameters whose replay guards expired.
+// Based on go-livepeer/pm/recipient.go by Yondon Fu, Nico Vergauwen (7a7c656e)
+// and Ivan Poleshchuk (d3a7d7dd).
 // Caller holds e.mu.
 func (e *PaymentEngine) observeBlock(block *big.Int) {
 	if block.Cmp(e.lastSeenBlock) <= 0 {
 		return
 	}
 	e.lastSeenBlock.Set(block)
-	for key, nonces := range e.ticketNonces {
-		if nonces.expirationBlock.Cmp(block) <= 0 {
-			e.nonceCount -= len(nonces.nonceSeen)
-			delete(e.ticketNonces, key)
+	observed := ethcommon.BigToHash(block)
+	for expiry, hashes := range e.replayByExpiry {
+		if expiry.Cmp(observed) > 0 {
+			continue
 		}
+		for _, randHash := range hashes {
+			payer := e.replayRecords[randHash].payer
+			delete(e.replayRecords, randHash)
+			e.replayCountByPayer[payer]--
+			if e.replayCountByPayer[payer] == 0 {
+				delete(e.replayCountByPayer, payer)
+			}
+		}
+		delete(e.replayByExpiry, expiry)
 	}
 }
 
@@ -41,6 +105,20 @@ func (e *PaymentEngine) observeSnapshot(snapshot pm.ChainSnapshot) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.observeSnapshotLocked(snapshot)
+}
+
+func (e *PaymentEngine) observeReceiptSnapshot(snapshot pm.ChainSnapshot, payer ethcommon.Address, params pm.TicketParams) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.observeSnapshotLocked(snapshot); err != nil {
+		return paymentObservation{err, "error"}
+	}
+	// Expired quotes cannot allocate a replay record. Continue through the
+	// usual funding and expiry checks to preserve their error ordering.
+	if params.ExpirationBlock.Cmp(e.lastSeenBlock) <= 0 {
+		return nil
+	}
+	return e.checkReplayCapacityLocked(payer, params.RecipientRandHash)
 }
 
 // Caller holds e.mu. Direct reads cannot regress or disagree at the same height.
