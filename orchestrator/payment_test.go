@@ -22,6 +22,7 @@ import (
 	"time"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/livepeer/node/destination"
 	"github.com/livepeer/node/eth"
@@ -683,4 +684,142 @@ func TestAdaptiveHTTPRejectionsAndRefresh(t *testing.T) {
 
 	reserve = 1_000_000
 	submit(challenge.PaymentURL, signQuote(refresh(), opening.State), http.StatusOK)
+}
+
+func TestPayerMetadataQuotes(t *testing.T) {
+	legacy, chain, _, _ := newRecipientTestEngine(t)
+	payer := paymentTestKey(t)
+	deposit := int64(1_000_000)
+	fundingReads := 0
+	chain.funds = func(_ context.Context, funds pm.PayerFunds) (pm.PayerFunds, error) {
+		fundingReads++
+		funds.Deposit.SetInt64(deposit)
+		return funds, nil
+	}
+	nodePolicy := pm.PayerPolicy{MaxTicketEV: big.NewRat(30, 1), MaxBatchEV: big.NewRat(112, 1), DepositMultiplier: 1}
+	engine, err := NewAdaptivePaymentEngine(legacy.store, chain, legacy.recipient, big.NewInt(760), TicketSizing{
+		PayerPolicy: nodePolicy, MeteredTicketSeconds: 3,
+	})
+	require.NoError(t, err)
+	registry, server := reviewServer(t, "http://127.0.0.1:1")
+	t.Cleanup(server.Close)
+	registry.SetWeiPerUSD(big.NewRat(1, 1))
+	require.NoError(t, registry.AddStatic(StaticRunner{ID: "fixed", App: "fixed", Mode: "single-shot",
+		RunnerURL: "http://127.0.0.1:1", Capacity: 1, PriceInfo: priceInfo{Price: "40", Currency: "usd", Unit: "fixed"}}))
+	require.NoError(t, registry.AddStatic(StaticRunner{ID: "live", App: "live", Mode: "persistent",
+		RunnerURL: "http://127.0.0.1:1", Capacity: 1, PriceInfo: priceInfo{Price: "36000", Currency: "usd", Unit: "hour"}}))
+	server.SetPayment(engine)
+
+	sign, err := signer.NewService(payer)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sign.Close()) })
+	sign.SetPaymentChain(chain)
+	signerPolicy := pm.PayerPolicy{MaxTicketEV: big.NewRat(25, 2), MaxBatchEV: big.NewRat(110, 1), DepositMultiplier: 1}
+	require.NoError(t, sign.SetPayerPolicy(signerPolicy))
+	identity := httptest.NewRecorder()
+	sign.ServeHTTP(identity, httptest.NewRequest(http.MethodPost, "/sign-orchestrator-info", nil))
+	require.Equal(t, http.StatusOK, identity.Code, identity.Body.String())
+	var signerInfo map[string]string
+	require.NoError(t, json.Unmarshal(identity.Body.Bytes(), &signerInfo))
+	require.Equal(t, payer.Address().Hex(), signerInfo["address"])
+	signature, err := hexutil.Decode(signerInfo["signature"])
+	require.NoError(t, err)
+	require.True(t, (pm.DefaultSigVerifier{}).Verify(payer.Address(), []byte(signerInfo["address"]), signature))
+	require.Equal(t, "tev=12&bev=110", signerInfo["metadata"])
+	advertisedTicketEV := big.NewRat(12, 1)
+
+	open := func(path string, metadata ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("Livepeer-Payer-Address", signerInfo["address"])
+		for _, value := range metadata {
+			req.Header.Add(wire.PayerMetadataHeader, value)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w
+	}
+	readChallenge := func(t *testing.T, w *httptest.ResponseRecorder, status int) (Challenge, wire.OrchestratorInfo) {
+		t.Helper()
+		require.Equal(t, status, w.Code, w.Body.String())
+		var challenge Challenge
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &challenge))
+		encoded, err := base64.StdEncoding.DecodeString(challenge.PaymentParams)
+		require.NoError(t, err)
+		info, err := wire.DecodeOrchestratorInfo(encoded)
+		require.NoError(t, err)
+		return challenge, info
+	}
+	checkQuote := func(t *testing.T, info wire.OrchestratorInfo, fee int64, maxTicketEV, maxBatchEV *big.Rat) int {
+		t.Helper()
+		params := pm.TicketParams{FaceValue: new(big.Int).SetBytes(info.TicketParams.FaceValue), WinProb: new(big.Int).SetBytes(info.TicketParams.WinProb)}
+		ev := new(big.Rat).Mul(new(big.Rat).SetInt(params.FaceValue), params.WinProbRat())
+		count, err := pm.RemoteBatchSize(params, big.NewRat(fee, 1), new(big.Rat))
+		require.NoError(t, err)
+		require.LessOrEqual(t, ev.Cmp(maxTicketEV), 0)
+		batchEV := new(big.Rat).Mul(ev, big.NewRat(int64(count), 1))
+		require.LessOrEqual(t, batchEV.Cmp(maxBatchEV), 0)
+		return count
+	}
+	maxPair := "x=" + strings.Repeat("a", 62)
+	maxHeader := strings.Repeat(maxPair+"&", 7) + "y=" + strings.Repeat("a", 59) + "&z=1"
+	require.Len(t, maxPair, 64)
+	require.Len(t, maxHeader, 520)
+
+	for _, tt := range []struct {
+		path, paymentType string
+		fee               int64
+	}{{"/apps/fixed/app", "fixed", 40}, {"/apps/live/session", "live", 100}} {
+		t.Run(tt.paymentType, func(t *testing.T) {
+			readsBefore := fundingReads
+			for _, malformed := range [][]string{{""}, {"tev=0"}, {"tev=25%2F2"}, {"tev=1", "bev=2"}, {maxPair + "a"}, {maxHeader + "1"}} {
+				w := open(tt.path, malformed...)
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Contains(t, w.Body.String(), wire.PayerMetadataHeader)
+			}
+			require.Equal(t, readsBefore, fundingReads)
+			w := open(tt.path, fmt.Sprintf("bev=%d", tt.fee-1))
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), errQuoteUnpayable.Error())
+			require.Equal(t, readsBefore, fundingReads, "an unpayable quote skips the funding lookup")
+
+			_, legacyQuote := readChallenge(t, open(tt.path), http.StatusPaymentRequired)
+			_, loose := readChallenge(t, open(tt.path, "tev=1000&bev=1000"), http.StatusPaymentRequired)
+			require.Equal(t, legacyQuote.TicketParams.WinProb, loose.TicketParams.WinProb)
+			checkQuote(t, loose, tt.fee, nodePolicy.MaxTicketEV, nodePolicy.MaxBatchEV)
+			_, boundary := readChallenge(t, open(tt.path, maxHeader), http.StatusPaymentRequired)
+			require.Equal(t, legacyQuote.TicketParams.WinProb, boundary.TicketParams.WinProb)
+			_, ticketOnly := readChallenge(t, open(tt.path, "tev=12"), http.StatusPaymentRequired)
+			checkQuote(t, ticketOnly, tt.fee, advertisedTicketEV, nodePolicy.MaxBatchEV)
+
+			challenge, info := readChallenge(t, open(tt.path, signerInfo["metadata"]), http.StatusPaymentRequired)
+			count := checkQuote(t, info, tt.fee, advertisedTicketEV, signerPolicy.MaxBatchEV)
+			signReq := httptest.NewRequest(http.MethodPost, "/generate-live-payment", bytes.NewReader(mustJSON(t, map[string]any{
+				"orchestrator": challenge.PaymentParams, "type": tt.paymentType, "ManifestID": challenge.ManifestID,
+			})))
+			signed := httptest.NewRecorder()
+			sign.ServeHTTP(signed, signReq)
+			require.Equal(t, http.StatusOK, signed.Code, signed.Body.String())
+			var payment struct{ Payment string }
+			require.NoError(t, json.Unmarshal(signed.Body.Bytes(), &payment))
+			encoded, err := base64.StdEncoding.DecodeString(payment.Payment)
+			require.NoError(t, err)
+			batch, err := wire.DecodePayment(encoded)
+			require.NoError(t, err)
+			require.Len(t, batch.PayerParams, count)
+
+			deposit = 240
+			defer func() { deposit = 1_000_000 }()
+			refresh := httptest.NewRequest(http.MethodPost, "/refresh-payment", bytes.NewReader(mustJSON(t, map[string]string{
+				"sender": signerInfo["address"], "manifest_id": challenge.ManifestID,
+			})))
+			refresh.Header.Set(wire.PayerMetadataHeader, "tev=1&bev=1")
+			w = httptest.NewRecorder()
+			server.ServeHTTP(w, refresh)
+			fresh, freshInfo := readChallenge(t, w, http.StatusOK)
+			require.Equal(t, challenge.ManifestID, fresh.ManifestID)
+			require.NotEqual(t, info.TicketParams.FaceValue, freshInfo.TicketParams.FaceValue)
+			require.LessOrEqual(t, new(big.Int).SetBytes(freshInfo.TicketParams.FaceValue).Int64(), deposit)
+			checkQuote(t, freshInfo, tt.fee, advertisedTicketEV, signerPolicy.MaxBatchEV)
+		})
+	}
 }

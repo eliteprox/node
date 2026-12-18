@@ -173,10 +173,15 @@ expected value at the preferred face value. The search is bounded, so unusually
 narrow fractional expected value limits can leave a quote unpayable. Metered
 tickets target `MeteredTicketSeconds` seconds of quoted usage (default 3), with
 odds reduced when needed to fit the collateral limits. The signer bills elapsed
-time and carries forward credit. Set `MaxTicketEV` and `MaxBatchEV` to match the
-signer's limits, in wei. Their defaults are `3000000000000` and
-`20000000000000`. Node accepts legacy `TicketWinProb` configuration. Ticket odds
-are calculated from expected value and face value.
+time and carries forward credit. `MaxTicketEV` and `MaxBatchEV` set local ceilings
+in wei, defaulting to `3000000000000` and `20000000000000`. A payer can advertise
+stricter ceilings in `Livepeer-Payer-Metadata` when opening a session. Node
+retains the effective ceilings when refreshing its ticket terms.
+
+On each opening quote and refresh, Node derives the win probability from the
+chosen per-ticket expected value divided by the chosen face value. Older releases
+used `TicketWinProb` to set a fixed probability. Node accepts that setting for
+configuration compatibility only.
 
 `WeiPerUSD` sets a fixed conversion. Alternatively, set `ETHUSDFeed` to a
 Chainlink-compatible ETH/USD feed on the payment chain. The feed is checked

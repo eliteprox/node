@@ -61,6 +61,7 @@ type paymentSession struct {
 	payer        ethcommon.Address
 	price        wire.PriceInfo
 	unit         string
+	sizing       *TicketSizing // Immutable terms used to size opening and refreshed quotes.
 	info         []byte
 	balance      *big.Rat
 	lastCharge   time.Time
@@ -112,21 +113,21 @@ func (e *PaymentEngine) MakeChallenge(ctx context.Context, appID, manifest strin
 	if e.registration != nil {
 		registration = e.registration(appID)
 	}
-	return e.makeAppChallenge(ctx, appID, manifest, payer, price, unit, service, registration)
+	return e.makeAppChallenge(ctx, appID, manifest, payer, price, unit, service, registration, e.sizing)
 }
 
-func (e *PaymentEngine) makeAppChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime) (challenge Challenge, result error) {
+func (e *PaymentEngine) makeAppChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime, sizing *TicketSizing) (challenge Challenge, result error) {
 	labels := e.paymentLabels(appID, manifest)
 	defer func() { e.recordPayment("challenge", result, labels) }()
 	defer e.observeDuration("challenge", time.Now(), labels)
-	return e.makeChallenge(ctx, appID, manifest, payer, price, unit, service, registration)
+	return e.makeChallenge(ctx, appID, manifest, payer, price, unit, service, registration, sizing)
 }
 
-func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime) (Challenge, error) {
+func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest string, payer ethcommon.Address, price int64, unit, service string, registration *appLifetime, sizing *TicketSizing) (Challenge, error) {
 	if appID == "" || manifest == "" || payer == (ethcommon.Address{}) || price <= 0 || (unit != "seconds" && unit != "fixed") {
 		return Challenge{}, errors.New("invalid payment challenge scope")
 	}
-	snapshot, faceValue, winProb, err := e.quoteTicket(ctx, payer, price, unit)
+	snapshot, faceValue, winProb, err := e.quoteTicket(ctx, payer, price, unit, sizing)
 	if err != nil {
 		return Challenge{}, err
 	}
@@ -171,9 +172,9 @@ func (e *PaymentEngine) makeChallenge(ctx context.Context, appID, manifest strin
 		if len(e.sessions) >= 100000 {
 			return Challenge{}, errPaymentSessionCapacity
 		}
-		current = &paymentSession{appID: appID, registration: registration, payer: payer, price: priceInfo, unit: unit, balance: new(big.Rat)}
+		current = &paymentSession{appID: appID, registration: registration, payer: payer, price: priceInfo, unit: unit, sizing: sizing, balance: new(big.Rat)}
 		e.sessions[manifest] = current
-	} else if current.appID != appID || current.registration != registration || current.payer != payer || current.price != priceInfo || current.unit != unit {
+	} else if current.appID != appID || current.registration != registration || current.payer != payer || current.price != priceInfo || current.unit != unit || current.sizing != sizing {
 		return Challenge{}, errors.New("payment session scope conflict")
 	}
 	current.info, current.updated = encoded, time.Now()
@@ -214,12 +215,12 @@ func (e *PaymentEngine) RefreshChallenge(ctx context.Context, manifest string, p
 		e.mu.Unlock()
 		return Challenge{}, ErrMissingChallenge
 	}
-	appID, expectedPayer, price, unit, registration := current.appID, current.payer, current.price, current.unit, current.registration
+	appID, expectedPayer, price, unit, registration, sizing := current.appID, current.payer, current.price, current.unit, current.registration, current.sizing
 	e.mu.Unlock()
 	if payer != expectedPayer {
 		return Challenge{}, ErrInvalidPayment
 	}
-	return e.makeChallenge(ctx, appID, manifest, payer, price.PricePerUnit, unit, service, registration)
+	return e.makeChallenge(ctx, appID, manifest, payer, price.PricePerUnit, unit, service, registration, sizing)
 }
 
 func ManifestFromSegment(header string) (string, error) {

@@ -219,7 +219,12 @@ func (s *Service) signInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"address": address, "signature": eth.HexSignature(sig)})
+	response := map[string]string{"address": address, "signature": eth.HexSignature(sig)}
+	metadata := wire.EncodePayerMetadata(wire.PayerEVLimits{TicketEV: s.payerPolicy.MaxTicketEV, BatchEV: s.payerPolicy.MaxBatchEV})
+	if metadata != "" {
+		response["metadata"] = metadata
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 type discoveredGPU struct {

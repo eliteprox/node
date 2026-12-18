@@ -13,7 +13,7 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 | `POST /runners/heartbeat` | Register or reconcile dynamic runner | `Authorization` bootstrap credential on first call, runner-scoped heartbeat credential thereafter; JSON `runner_id`, `version`, `seq`, and `apps` snapshot; response includes interval, TTL, optional new credential, app reconciliation and `o2r`. |
 | `POST /runners/{runner_id}/unregister` | Remove dynamic runner | Scoped heartbeat credential. |
 | `GET /discovery` | Find available runners | JSON discovery entries with app, URL, mode, capacity and price. |
-| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; paid mode may first return a payment challenge. |
+| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; paid mode first returns a [payment challenge](#payment-handshake-and-signer-identity). |
 | `POST /apps/{app_id}/session/{session_id}/stop` | Stop client session | Session authorization and callback reconciliation. |
 | `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | On-chain only. |
 | `POST /refresh-payment` | Refresh ticket parameters for the same payer and manifest | On-chain only; JSON request with a payer address and `manifest_id`. |
@@ -111,13 +111,9 @@ it too. Equal timestamps keep source and entry order.
 
 | Method and route | Response / request |
 | --- | --- |
-| `POST /sign-orchestrator-info` | JSON `address` and `signature`. |
+| `POST /sign-orchestrator-info` | JSON `address`, `signature`, and optional `metadata`. |
 | `POST /generate-live-payment` | JSON request with Protobuf `orchestrator` bytes and signed client state; supports `live` and `fixed`. |
 | `GET /discover-orchestrators` | Discovery JSON, including runner information. |
-
-`POST /sign-orchestrator-info` requires no request body. It returns the signer's
-Ethereum account address and a hex signature over that address. The discovery
-response's `address` retains the orchestrator HTTP(S) base URL described above.
 
 ### Discovery filters and results
 
@@ -152,6 +148,34 @@ Runner details are abbreviated in this example.
 
 Grants restrict outbound connections, not returned URLs. See
 [signer discovery configuration](signer.md#configure-discovery).
+
+### Payment handshake and signer identity
+
+1. Call `POST /sign-orchestrator-info` with no request body. It returns the
+   signer's Ethereum account `address`, a hex `signature` over that address,
+   and optional `metadata`.
+2. Open a persistent session with `POST /apps/{app_id}/session` or call the
+   single-shot endpoint at `/apps/{app_id}/app/{app_path...}`. Send the signer's
+   `address` as `Livepeer-Payer-Address` and, when supplied, its `metadata` as
+   `Livepeer-Payer-Metadata`. A single-shot upload can send an empty body for
+   this request and send the upload with the paid retry.
+   The Livepeer Python Gateway SDK can do this automatically.
+3. Node returns HTTP 402 with a payment challenge. Pass its `payment_params` as
+   `orchestrator` to `POST /generate-live-payment`. See
+   [payment requests and responses](#payment-requests-and-responses).
+4. Retry the opening request with the signer's `payment` in `Livepeer-Payment`
+   and `segCreds` in `Livepeer-Segment`.
+
+`metadata` uses `application/x-www-form-urlencoded`. For example, `tev=123&bev=456`
+advertises per-ticket and per-batch expected-value limits in wei. The signer
+rounds limits down to whole wei. Node accepts positive base-10 integers.
+
+If present, send one metadata header with 1–520 encoded bytes and a limit of 64
+encoded bytes per pair. Node ignores unknown keys. Duplicate EV keys, invalid
+EV values, and malformed metadata return HTTP 400. For each of `tev` and `bev`,
+Node uses the lower of its configured cap and any advertised cap.
+`/refresh-payment` reuses the session's effective caps when recomputing ticket
+terms using current funding.
 
 ### Payment requests and responses
 

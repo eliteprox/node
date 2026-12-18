@@ -11,6 +11,7 @@ import (
 	"github.com/livepeer/node/eth"
 	"github.com/livepeer/node/internal/observability"
 	"github.com/livepeer/node/pm"
+	"github.com/livepeer/node/pm/wire"
 )
 
 func paymentPrice(price priceInfo) (int64, bool) {
@@ -35,9 +36,23 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request, appID string,
 		fail(w, http.StatusPaymentRequired, "Livepeer-Payer-Address is required")
 		return
 	}
+	var limits wire.PayerEVLimits
+	if values := r.Header.Values(wire.PayerMetadataHeader); len(values) > 0 {
+		if len(values) != 1 {
+			fail(w, http.StatusBadRequest, wire.PayerMetadataHeader+" must appear at most once")
+			return
+		}
+		var err error
+		limits, err = wire.ParsePayerMetadata(values[0])
+		if err != nil {
+			fail(w, http.StatusBadRequest, "invalid "+wire.PayerMetadataHeader+" header ("+err.Error()+")")
+			return
+		}
+	}
 	manifest := "session_" + randomID(10)
 	wei, _ := paymentPrice(quote.priceInfo)
-	challenge, err := s.payment.makeAppChallenge(r.Context(), appID, manifest, ethcommon.HexToAddress(payerRaw), wei, quote.Unit, s.registry.service, quote.registration)
+	sizing := s.payment.sizing.forPayer(limits)
+	challenge, err := s.payment.makeAppChallenge(r.Context(), appID, manifest, ethcommon.HexToAddress(payerRaw), wei, quote.Unit, s.registry.service, quote.registration, sizing)
 	if err != nil {
 		observability.Outcome(r, paymentAppOutcome(err))
 		s.logger.Warn("payment challenge failed", "event", "payment_challenge", "operation", "challenge", "runner_id", s.registry.identity(appID, manifest).Runner, "app_id", appID, "outcome", paymentOutcome(err), "error_kind", observability.ErrorKind(err))

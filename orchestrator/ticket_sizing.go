@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/livepeer/node/pm"
+	"github.com/livepeer/node/pm/wire"
 )
 
 // TicketSizing limits the exposure of ticket parameters quoted by the orchestrator.
@@ -15,6 +17,9 @@ type TicketSizing struct {
 	pm.PayerPolicy
 	MeteredTicketSeconds int64
 	MinFaceValue         int64
+
+	// Derived from the effective EV limits for the funding precheck.
+	maxFixedPrice, maxMeteredPrice int64
 }
 
 // Fixed estimate from finalized Arbitrum One redemption receipts.
@@ -37,19 +42,79 @@ func NewAdaptivePaymentEngine(store *RedeemerDB, chain pm.PaymentChain, recipien
 	}
 	sizing.MaxTicketEV = new(big.Rat).Set(sizing.MaxTicketEV)
 	sizing.MaxBatchEV = new(big.Rat).Set(sizing.MaxBatchEV)
-	engine.sizing = &sizing
+	engine.sizing = sizing.withQuoteLimits()
 	return engine, nil
 }
 
 var errQuoteUnpayable = errors.New("quote cannot be paid within ticket EV and funding limits")
 
-func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, price int64, unit string) (pm.ChainSnapshot, *big.Int, *big.Int, error) {
-	if e.sizing == nil {
+func (s TicketSizing) withQuoteLimits() *TicketSizing {
+	s.maxFixedPrice, s.maxMeteredPrice = math.MaxInt64, math.MaxInt64
+	s.lowerPriceLimits(s.MaxTicketEV, pm.MaxTicketBatchSize)
+	s.lowerPriceLimits(s.MaxBatchEV, 1)
+	return &s
+}
+
+func (s *TicketSizing) lowerPriceLimits(ev *big.Rat, tickets int64) {
+	// Prices are whole wei. Rounding down preserves exact-limit prices.
+	var fixed, metered int64
+	wei := ev.Num()
+	if ev.IsInt() && wei.IsInt64() && wei.Int64() <= math.MaxInt64/tickets {
+		fixed = wei.Int64() * tickets
+		metered = fixed / pm.InitialLivePaymentSeconds
+	} else {
+		var fee big.Int
+		fee.Mul(wei, big.NewInt(tickets))
+		fee.Quo(&fee, ev.Denom())
+		fixed = quotePriceLimit(&fee)
+		metered = quotePriceLimit(fee.Quo(&fee, big.NewInt(pm.InitialLivePaymentSeconds)))
+	}
+	s.maxFixedPrice = min(s.maxFixedPrice, fixed)
+	s.maxMeteredPrice = min(s.maxMeteredPrice, metered)
+}
+
+func quotePriceLimit(limit *big.Int) int64 {
+	if limit.IsInt64() {
+		return limit.Int64()
+	}
+	return math.MaxInt64
+}
+
+func (s *TicketSizing) forPayer(limits wire.PayerEVLimits) *TicketSizing {
+	if s == nil {
+		return nil
+	}
+	lowerTicketEV := limits.TicketEV != nil && limits.TicketEV.Cmp(s.MaxTicketEV) < 0
+	lowerBatchEV := limits.BatchEV != nil && limits.BatchEV.Cmp(s.MaxBatchEV) < 0
+	if !lowerTicketEV && !lowerBatchEV {
+		return s
+	}
+	sizing := *s
+	if lowerTicketEV {
+		sizing.MaxTicketEV = limits.TicketEV
+		sizing.lowerPriceLimits(limits.TicketEV, pm.MaxTicketBatchSize)
+	}
+	if lowerBatchEV {
+		sizing.MaxBatchEV = limits.BatchEV
+		sizing.lowerPriceLimits(limits.BatchEV, 1)
+	}
+	return &sizing
+}
+
+func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, price int64, unit string, sizing *TicketSizing) (pm.ChainSnapshot, *big.Int, *big.Int, error) {
+	if sizing == nil {
 		snapshot, err := e.chain.Snapshot(ctx)
 		if err == nil {
 			err = e.observeSnapshot(snapshot)
 		}
 		return snapshot, e.faceValue, e.winProb, err
+	}
+	priceLimit := sizing.maxFixedPrice
+	if unit == "seconds" {
+		priceLimit = sizing.maxMeteredPrice
+	}
+	if price > priceLimit {
+		return pm.ChainSnapshot{}, nil, nil, errQuoteUnpayable
 	}
 	funds, err := e.chain.PayerFunds(ctx, payer, e.recipient)
 	if err != nil {
@@ -68,11 +133,11 @@ func (e *PaymentEngine) quoteTicket(ctx context.Context, payer common.Address, p
 	if available.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
-	deposit := new(big.Int).Quo(funds.Deposit, big.NewInt(e.sizing.DepositMultiplier))
+	deposit := new(big.Int).Quo(funds.Deposit, big.NewInt(sizing.DepositMultiplier))
 	if deposit.Sign() <= 0 {
 		return pm.ChainSnapshot{}, nil, nil, pm.ErrPayerUnavailable
 	}
-	face, odds, err := e.sizing.ticketTerms(minBigInt(e.faceValue, deposit), available, price, unit)
+	face, odds, err := sizing.ticketTerms(minBigInt(e.faceValue, deposit), available, price, unit)
 	return funds.Snapshot, face, odds, err
 }
 
@@ -84,17 +149,16 @@ func minBigInt(a, b *big.Int) *big.Int {
 }
 
 func (s TicketSizing) ticketTerms(faceLimit, available *big.Int, price int64, unit string) (*big.Int, *big.Int, error) {
-	metered := unit == "seconds"
 	fee := big.NewRat(price, 1)
 	var meteredEV *big.Rat
-	if metered {
+	if unit == "seconds" {
 		meteredEV = new(big.Rat).Mul(fee, big.NewRat(s.MeteredTicketSeconds, 1))
 		fee.Mul(fee, big.NewRat(pm.InitialLivePaymentSeconds, 1))
 	}
 	// At or above the available collateral, a full batch cannot cover the
 	// fee with odds below 1. A partial batch would need odds at least k/n
 	// for k backed wins, which exceeds the overflow limit for every batch size.
-	if fee.Cmp(s.MaxBatchEV) > 0 || fee.Num().Cmp(available) >= 0 {
+	if fee.Num().Cmp(available) >= 0 {
 		return nil, nil, errQuoteUnpayable
 	}
 	minimumFace := big.NewInt(max(1, s.MinFaceValue))

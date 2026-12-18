@@ -1193,7 +1193,7 @@ func TestQuoteAndReceiptHonorInFlightDepositThreshold(t *testing.T) {
 	require.Equal(t, big.NewInt(760).Bytes(), quote.TicketParams.FaceValue)
 
 	deposit--
-	_, face, _, err := engine.quoteTicket(ctx, payer, 9, "fixed")
+	_, face, _, err := engine.quoteTicket(ctx, payer, 9, "fixed", engine.sizing)
 	require.NoError(t, err)
 	require.Equal(t, big.NewInt(490), face)
 	require.ErrorIs(t, receiveRecipientPayment(t, engine, key, quote, 1), pm.ErrPayerUnavailable)
