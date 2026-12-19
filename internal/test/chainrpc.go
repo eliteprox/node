@@ -42,6 +42,7 @@ type ChainState struct {
 	Round, CurrentRound                        uint64
 	RoundStartBlock, RoundLength               uint64
 	Payer, Recipient                           common.Address
+	RedemptionWallet                           common.Address
 	Activation, Deactivation                   uint64
 	OmitL1, OmitTimestamp                      bool
 	Fail                                       string
@@ -90,7 +91,8 @@ func NewChainRPC(t testing.TB) *ChainRPC {
 		"currentRoundStartBlock()":   "RoundsManager.currentRoundStartBlock",
 		"roundLength()":              "RoundsManager.roundLength",
 		"blockHashForRound(uint256)": "RoundsManager.blockHashForRound", "isActiveTranscoder(address)": "BondingManager.isActiveTranscoder",
-		"getSenderInfo(address)": "TicketBroker.getSenderInfo", "claimableReserve(address,address)": "TicketBroker.claimableReserve",
+		"isRegisteredTranscoder(address)": "BondingManager.isRegisteredTranscoder",
+		"getSenderInfo(address)":          "TicketBroker.getSenderInfo", "claimableReserve(address,address)": "TicketBroker.claimableReserve",
 		"ticketValidityPeriod()":             "TicketBroker.ticketValidityPeriod",
 		"usedTickets(bytes32)":               "TicketBroker.usedTickets",
 		"description()":                      "PriceFeed.description",
@@ -134,11 +136,17 @@ func NewChainRPC(t testing.TB) *ChainRPC {
 			result = c.ancestor(state, height).Hex()
 		case "Multicall3.getEthBalance":
 			result = "0x" + word(quantity(state.GasBalance)[2:])
+		case "BondingManager.isRegisteredTranscoder":
+			require.Equal(t, word(hex.EncodeToString(state.RedemptionWallet.Bytes())), call.Input[10:])
+			result = "0x" + word("0")
 		case "BondingManager.isActiveTranscoder":
+			result = "0x" + word("0")
+			if state.RedemptionWallet != (common.Address{}) && common.HexToAddress(call.Input[10:]) == state.RedemptionWallet {
+				break
+			}
 			if state.Recipient != (common.Address{}) {
 				require.Equal(t, word(hex.EncodeToString(state.Recipient.Bytes())), call.Input[10:])
 			}
-			result = "0x" + word("0")
 			if state.Activation <= state.CurrentRound && state.CurrentRound < state.Deactivation {
 				result = "0x" + word("1")
 			}

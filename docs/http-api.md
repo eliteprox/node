@@ -13,7 +13,7 @@ See [orchestrator setup](orchestrator.md), [signer setup](signer.md),
 | `POST /runners/heartbeat` | Register or reconcile dynamic runner | `Authorization` bootstrap credential on first call, runner-scoped heartbeat credential thereafter; JSON `runner_id`, `version`, `seq`, and `apps` snapshot; response includes interval, TTL, optional new credential, app reconciliation and `o2r`. |
 | `POST /runners/{runner_id}/unregister` | Remove dynamic runner | Scoped heartbeat credential. |
 | `GET /discovery` | Find available runners | JSON discovery entries with app, URL, mode, capacity and price. |
-| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; paid mode first returns a [payment challenge](#payment-handshake-and-signer-identity). |
+| `POST /apps/{app_id}/session` | Reserve persistent session | JSON `session_id`, `app_url`, `control_url`; on-chain mode first returns a [payment challenge](#payment-handshake-and-signer-identity). |
 | `POST /apps/{app_id}/session/{session_id}/stop` | Stop client session | Session authorization and callback reconciliation. |
 | `POST /apps/{app_id}/session/{session_id}/payment` | Submit a ticket payment | On-chain only. |
 | `POST /refresh-payment` | Refresh ticket parameters for the same payer and manifest | On-chain only; JSON request with a payer address and `manifest_id`. |
@@ -158,7 +158,7 @@ Grants restrict outbound connections, not returned URLs. See
    single-shot endpoint at `/apps/{app_id}/app/{app_path...}`. Send the signer's
    `address` as `Livepeer-Payer-Address` and, when supplied, its `metadata` as
    `Livepeer-Payer-Metadata`. A single-shot upload can send an empty body for
-   this request and send the upload with the paid retry.
+   this request and send the upload when retrying with the payment header.
    The Livepeer Python Gateway SDK can do this automatically.
 3. Node returns HTTP 402 with a payment challenge. Pass its `payment_params` as
    `orchestrator` to `POST /generate-live-payment`. See
@@ -323,7 +323,7 @@ The redeemer accepts only valid winning tickets. After storing a ticket it
 returns `202` with `{"ticket_hash":"0x..."}`. Resubmitting the same ticket returns
 the same response, including when the redeemer's queue is full. JSON field
 order, address case, and another valid winning signature do not change identity.
-This response confirms storage, not onchain redemption.
+This response confirms storage. On-chain redemption happens separately.
 
 Invalid input or a mismatched chain/Controller returns `400`; a different
 `params_expiration_block` for an already stored ticket returns `409`. A full

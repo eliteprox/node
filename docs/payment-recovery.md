@@ -2,7 +2,7 @@
 
 SQLite preserves winning tickets and redemption transactions for
 [standalone redeemers](redeemer.md),
-[paid orchestrators](orchestrator.md#enable-payments), and accounting events for
+[on-chain orchestrators](orchestrator.md#enable-payments), and accounting events for
 [Kafka-enabled signers](signer.md#kafka-accounting-and-budgets). Orchestrator
 sessions, payment parameters, balances, and replay guards are process-local;
 restarts rotate temporary keys and start fresh sessions. Stored winners remain
@@ -42,8 +42,7 @@ clearinghouse's accounting state independently of each signer's outbox.
 Keep the previous executable and config. [Install](../README.md#install) the new
 bundle in a separate directory, stop the affected service through its supervisor
 (Ctrl-C for foreground examples), wait for exit, and back up its current state.
-Startup applies pending migrations; inspect them before starting. This example
-uses an unchanged config and a paid orchestrator:
+Startup applies pending migrations. Inspect them before starting.
 
 ```sh
 previous="$HOME/.local/share/livepeer/v1.0.4/bin/livepeer"

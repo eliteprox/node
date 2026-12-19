@@ -43,7 +43,7 @@ service configuration. For other platforms or source builds, see
 
 ## Run a local example
 
-This example forwards a request to a small HTTP service. It runs off-chain.
+This example forwards an HTTP request to a small service in off-chain mode.
 
 In one terminal, start the example runner:
 

@@ -156,7 +156,7 @@ Other useful starting conditions:
 
 - Failed collectors/dependencies or stale worker completion for one minute,
   allowing for the configured heartbeat cadence.
-- Positive feed validity timestamp earlier than `time()` when paid traffic is
+- Positive feed validity timestamp earlier than `time()` when on-chain payments are
   expected; fixed-rate deployments use zero.
 - Outbox age above five minutes with pending events, or publish failures with
   growing pending bytes. Storage failure/full capacity is more urgent because
@@ -168,7 +168,7 @@ Other useful starting conditions:
 
 ## Readiness, migration, and logs
 
-`/healthz` checks liveness. Paid orchestrator `/readyz` requires writable payment
+`/healthz` checks liveness. On-chain orchestrator `/readyz` requires writable payment
 storage, chain access, an active recipient, valid pricing, and worker completion.
 Checks run at heartbeat cadence even with empty queues. Chain data refreshes
 every five seconds. On Arbitrum, L2 observations expire after 30 seconds and L1

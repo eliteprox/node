@@ -24,11 +24,14 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/ethereum/go-ethereum/accounts"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
 	"github.com/j0sh/boa/pkg/boa"
 	"github.com/livepeer/node/eth"
+	"github.com/livepeer/node/eth/contracts"
 	"github.com/livepeer/node/internal/test"
 	"github.com/livepeer/node/nodeconfig"
 	"github.com/livepeer/node/pm"
@@ -52,6 +55,22 @@ func freeTCPPort(t *testing.T) int {
 	port := listener.Addr().(*net.TCPAddr).Port
 	require.NoError(t, listener.Close())
 	return port
+}
+
+func startTestOrchestrator(t *testing.T, p Params) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, p, io.Discard) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(3 * time.Second):
+			t.Error("orchestrator did not stop")
+		}
+	})
 }
 
 func TestAPIOriginURLRouting(t *testing.T) {
@@ -95,53 +114,59 @@ func TestAPIOriginURLRouting(t *testing.T) {
 	}
 }
 
-func TestPaidHTTPStartup(t *testing.T) {
-	for _, mode := range []string{"wallet", "separate", "remote"} {
-		t.Run(mode, func(t *testing.T) {
-			separate := mode != "wallet"
-			remote := mode == "remote"
+func TestOnchainHTTPStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		remote      bool
+		queueWinner bool
+	}{
+		{name: "local estimate failure", queueWinner: true},
+		{name: "remote empty queue", remote: true},
+		{name: "remote delivery failure", remote: true, queueWinner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 			mainPort, metricsPort := freeTCPPort(t), freeTCPPort(t)
 			address := fmt.Sprintf("http://127.0.0.1:%d", mainPort)
 			p := paymentKeystoreParams(t, "http://127.0.0.1:1")
 			p.HeartbeatInterval = time.Second
 			p.TicketFaceValue, p.TicketWinProb = uint256.NewInt(100), nil
-			p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
-			key, err := eth.OpenKeystoreFile(p.KeystoreFile, p.KeystorePasswordFile)
-			require.NoError(t, err)
-			recipient := key.Address()
-			if separate {
-				recipient = ethcommon.HexToAddress("0x1234")
-				p.OrchestratorAddress = &recipient
+			var wallet ethcommon.Address
+			if tc.remote {
+				p.RedeemerURL = mustURL(t, "http://127.0.0.1:1")
+				p.RedeemerGrants = []string{"127.0.0.1"}
+			} else {
+				p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
+				_, address, err := eth.SelectKeystore(p.KeystoreDir(), p.KeystoreFile, nil)
+				require.NoError(t, err)
+				wallet = address
 			}
-			var requests atomic.Int32
+			recipient := *p.OrchestratorAddress
+			var walletChecked atomic.Bool
+			walletChecked.Store(tc.remote)
 			dependencies := make(chan struct{})
 			releaseDependencies := sync.OnceFunc(func() { close(dependencies) })
 			rpc := test.NewChainRPC(t)
 			rpc.Update(func(s *test.ChainState) {
 				s.ChainID, s.Round, s.CurrentRound = 1, 1, 1
 				s.Recipient, s.Fail = recipient, "eth_estimateGas"
+				s.RedemptionWallet = wallet
 				s.Before = func(ctx context.Context, method string) {
-					if method != "eth_chainId" {
-						select {
-						case <-dependencies:
-						case <-ctx.Done():
-							return
-						}
+					if !walletChecked.Load() {
+						walletChecked.Store(method == "BondingManager.isActiveTranscoder")
+						return
 					}
-					requests.Add(1)
+					if method == "eth_chainId" {
+						return
+					}
+					select {
+					case <-dependencies:
+					case <-ctx.Done():
+					}
 				}
 			})
 			defer releaseDependencies()
 			p.RPCURL, p.Controller = mustURL(t, rpc.URL), &rpc.Controller
-			if remote {
-				p.RedeemerURL = mustURL(t, "http://127.0.0.1:1")
-				p.RedeemerGrants = []string{"127.0.0.1"}
-				p.KeystoreFile, p.KeystorePasswordFile = "", ""
-				p.KeystorePassword = nil
-				p.Account = nil
-			}
-
 			require.NoError(t, p.Listen.UnmarshalText(fmt.Appendf(nil, "unsafe@0.0.0.0:%d", mainPort)))
 			require.NoError(t, p.MetricsListen.UnmarshalText(fmt.Appendf(nil, "unsafe@0.0.0.0:%d", metricsPort)))
 			metricsURL := fmt.Sprintf("http://127.0.0.1:%d", metricsPort)
@@ -149,18 +174,7 @@ func TestPaidHTTPStartup(t *testing.T) {
 			p.APIOriginURL = boa.Text[*url.URL]{Value: mustURL(t, address)}
 			p.RunnerConfig = filepath.Join(t.TempDir(), "runners.toml")
 			require.NoError(t, os.WriteFile(p.RunnerConfig, []byte("[[Runners]]\nID = 'r'\nRunnerURL = 'https://runner.example'\nApp = 'test'\n[Runners.PriceInfo]\nPrice = 1\n"), 0600))
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- Serve(ctx, p, io.Discard) }()
-			t.Cleanup(func() {
-				cancel()
-				select {
-				case err := <-done:
-					require.NoError(t, err)
-				case <-time.After(3 * time.Second):
-					t.Error("orchestrator did not stop")
-				}
-			})
+			startTestOrchestrator(t, p)
 			require.Eventually(t, func() bool {
 				response, err := client.Get(address + "/external/discovery")
 				if err != nil {
@@ -169,15 +183,17 @@ func TestPaidHTTPStartup(t *testing.T) {
 				defer response.Body.Close()
 				return response.StatusCode == http.StatusOK
 			}, 5*time.Second, 20*time.Millisecond)
-			require.EqualValues(t, 1, requests.Load())
+			if tc.remote {
+				require.Zero(t, rpc.Stats().Calls["BondingManager.isRegisteredTranscoder"])
+			} else {
+				require.EqualValues(t, 1, rpc.Stats().Calls["BondingManager.isRegisteredTranscoder"])
+			}
 			require.FileExists(t, p.RedeemerDB)
 			response, err := client.Get(metricsURL + "/readyz")
 			require.NoError(t, err)
 			response.Body.Close()
 			require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
-			// Seed before releasing either worker's chain observation. The other
-			// wallet case keeps its empty queue, exercising both first-pass paths.
-			if separate {
+			if tc.queueWinner {
 				store, err := OpenRedeemerDB(p.RedeemerDB)
 				require.NoError(t, err)
 				defer store.Close()
@@ -226,74 +242,107 @@ func TestPaidHTTPStartup(t *testing.T) {
 				}
 				defer ready.Body.Close()
 				return ready.StatusCode == http.StatusOK
-			}, 7*time.Second, 20*time.Millisecond, "paid readiness must become healthy after the first dependency and worker observations")
+			}, 7*time.Second, 20*time.Millisecond, "on-chain readiness must become healthy after the first dependency and worker observations")
 			response, err = client.Get(metricsURL + "/metrics")
 			require.NoError(t, err)
 			metrics, err := io.ReadAll(response.Body)
 			response.Body.Close()
 			require.NoError(t, err)
-			require.Equal(t, separate, strings.Contains(string(metrics), "livepeer_redemption_errors_total{"), "readiness must include completion of the first worker pass, including ticket failure")
-			require.Equal(t, separate && !remote, rpc.Stats().Calls["eth_estimateGas"] > 0, "the queued ticket reaches the injected estimation failure")
+			require.Equal(t, tc.queueWinner, strings.Contains(string(metrics), "livepeer_redemption_errors_total{"), "readiness must include completion of the first worker pass, including ticket failure")
+			require.Equal(t, tc.queueWinner && !tc.remote, rpc.Stats().Calls["eth_estimateGas"] > 0, "only local redemption estimates transaction gas")
 
 		})
 	}
 }
 
-func TestLocalOrchestratorWaitsForEconomicalRedemption(t *testing.T) {
-	f := test.NewRedemptionRPC(t)
-	p := paymentKeystoreParams(t, f.Server.URL)
-	p.Network = "test"
-	p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
-	p.HeartbeatInterval = 20 * time.Millisecond
-	port := freeTCPPort(t)
-	require.NoError(t, p.MetricsListen.UnmarshalText(fmt.Appendf(nil, "127.0.0.1:%d", port)))
-	payer, err := crypto.GenerateKey()
-	require.NoError(t, err)
-	// The RPC fixture estimates 21000 gas with fee cap 203; equality waits.
-	ticket := &pm.SignedTicket{Ticket: &pm.Ticket{PayerAddress: crypto.PubkeyToAddress(payer.PublicKey), Recipient: ethcommon.HexToAddress("0x5678"), FaceValue: big.NewInt(21000 * 203), WinProb: new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)), TicketNonce: 1, RecipientRandHash: crypto.Keccak256Hash(ethcommon.LeftPadBytes([]byte{1}, 32)), CreationRound: 1, CreationRoundBlockHash: ethcommon.HexToHash("0x1"), ParamsExpirationBlock: big.NewInt(10)}, RecipientRand: big.NewInt(1)}
-	ticket.Sig, err = crypto.Sign(accounts.TextHash(ticket.Hash().Bytes()), payer)
-	require.NoError(t, err)
-	ticket.Sig[64] += 27
-	store, err := OpenRedeemerDB(p.RedeemerDB)
-	require.NoError(t, err)
-	require.NoError(t, store.StoreWinningTicket(ticket))
-	require.NoError(t, store.Close())
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, p, io.Discard) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
+func TestLocalOrchestratorRedemption(t *testing.T) {
+	const gasCost = 21000 * 203 // The fixture estimates 21000 gas at a fee cap of 203.
+	for _, tc := range []struct {
+		name      string
+		faceValue int64
+		submit    bool
+	}{
+		{"payout equals gas cost", gasCost, false},
+		{"payout exceeds gas cost", gasCost + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := test.NewRedemptionRPC(t)
+			p := paymentKeystoreParams(t, f.Server.URL)
+			p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
+			_, wallet, err := eth.SelectKeystore(p.KeystoreDir(), p.KeystoreFile, nil)
 			require.NoError(t, err)
-		case <-time.After(3 * time.Second):
-			t.Error("orchestrator did not stop")
-		}
-	})
-	client := &http.Client{Timeout: time.Second}
-	require.Eventually(t, func() bool {
-		response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
-		if err != nil {
-			return false
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			return false
-		}
-		for _, line := range strings.Split(string(body), "\n") {
-			if strings.HasPrefix(line, "livepeer_redemption_worker_last_completed_timestamp_seconds{") {
-				fields := strings.Fields(line)
-				n, _ := strconv.ParseFloat(fields[len(fields)-1], 64)
-				return n > 0
+			f.Mu.Lock()
+			f.Wallet = wallet
+			f.Mu.Unlock()
+			p.HeartbeatInterval = 20 * time.Millisecond
+			port := freeTCPPort(t)
+			require.NoError(t, p.MetricsListen.UnmarshalText(fmt.Appendf(nil, "127.0.0.1:%d", port)))
+			payer, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			ticket := &pm.SignedTicket{Ticket: &pm.Ticket{
+				PayerAddress:           crypto.PubkeyToAddress(payer.PublicKey),
+				Recipient:              *p.OrchestratorAddress,
+				FaceValue:              big.NewInt(tc.faceValue),
+				WinProb:                new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)),
+				TicketNonce:            1,
+				RecipientRandHash:      crypto.Keccak256Hash(ethcommon.LeftPadBytes([]byte{1}, 32)),
+				CreationRound:          1,
+				CreationRoundBlockHash: ethcommon.HexToHash("0x1"),
+				ParamsExpirationBlock:  big.NewInt(10),
+			}, RecipientRand: big.NewInt(1)}
+			ticket.Sig, err = crypto.Sign(accounts.TextHash(ticket.Hash().Bytes()), payer)
+			require.NoError(t, err)
+			ticket.Sig[64] += 27
+			store, err := OpenRedeemerDB(p.RedeemerDB)
+			require.NoError(t, err)
+			require.NoError(t, store.StoreWinningTicket(ticket))
+			require.NoError(t, store.Close())
+			startTestOrchestrator(t, p)
+			client := &http.Client{Timeout: time.Second}
+			require.Eventually(t, func() bool {
+				response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+				if err != nil {
+					return false
+				}
+				defer response.Body.Close()
+				body, err := io.ReadAll(response.Body)
+				if err != nil {
+					return false
+				}
+				for _, line := range strings.Split(string(body), "\n") {
+					if strings.HasPrefix(line, "livepeer_redemption_worker_last_completed_timestamp_seconds{") {
+						fields := strings.Fields(line)
+						n, _ := strconv.ParseFloat(fields[len(fields)-1], 64)
+						return n > 0
+					}
+				}
+				return false
+			}, 3*time.Second, 10*time.Millisecond)
+			f.Mu.Lock()
+			estimates := f.GasEstimates
+			f.Mu.Unlock()
+			require.Positive(t, estimates, "the queued winner reached the actual local transaction plan")
+			sent := f.Transactions()
+			if !tc.submit {
+				require.Empty(t, sent, "equality must withhold the transaction")
+				return
 			}
-		}
-		return false
-	}, 3*time.Second, 10*time.Millisecond)
-	f.Mu.Lock()
-	defer f.Mu.Unlock()
-	require.Positive(t, f.GasEstimates, "the queued winner reached the actual local transaction plan")
-	require.Empty(t, f.Sent, "equality must withhold the transaction")
+			require.Len(t, sent, 1)
+			sender, err := types.Sender(types.LatestSignerForChainID(big.NewInt(1)), sent[0])
+			require.NoError(t, err)
+			require.Equal(t, wallet, sender)
+			broker, err := contracts.TicketBrokerMetaData.GetAbi()
+			require.NoError(t, err)
+			data := sent[0].Data()
+			require.GreaterOrEqual(t, len(data), 4)
+			method := broker.Methods["redeemWinningTicket"]
+			require.Equal(t, method.ID, data[:4])
+			args, err := method.Inputs.Unpack(data[4:])
+			require.NoError(t, err)
+			redeemed := abi.ConvertType(args[0], new(contracts.MTicketBrokerCoreTicket)).(*contracts.MTicketBrokerCoreTicket)
+			require.Equal(t, *p.OrchestratorAddress, redeemed.Recipient)
+		})
+	}
 }
 
 func TestExcludedHeadersEnvironmentAndFlag(t *testing.T) {
@@ -557,7 +606,7 @@ func TestValidationBeforeStartup(t *testing.T) {
 	}
 	db := filepath.Join(t.TempDir(), "payments.sqlite")
 	_, err := execute(t, "--redeemer-db", db)
-	require.ErrorContains(t, err, "on-chain payments require")
+	require.ErrorContains(t, err, "on-chain ticket redemption requires an explicit --network")
 	require.True(t, boa.IsUserInputError(err))
 	require.NoFileExists(t, db)
 	for _, tc := range []struct{ value, want string }{{"", "IP:port"}, {"0.0.0.0:8936", "unsafe@0.0.0.0:8936"}} {
@@ -569,9 +618,9 @@ func TestValidationBeforeStartup(t *testing.T) {
 	}
 
 	_, err = execute(t, "--orchestrator-address", "0x0000000000000000000000000000000000000001")
-	require.ErrorContains(t, err, "on-chain payments require")
+	require.ErrorContains(t, err, "on-chain ticket redemption requires an explicit --network")
 	_, err = execute(t, "--network", "test", "--orchestrator-address", "0x0000000000000000000000000000000000000000")
-	require.ErrorContains(t, err, "orchestrator-address must be a nonempty")
+	require.ErrorContains(t, err, "requires --orchestrator-address")
 	p := paymentKeystoreParams(t, "http://127.0.0.1:1")
 	p.KeystoreFile, p.KeystorePasswordFile = "/missing/key", "/missing/password"
 	p.TicketWinProb = new(uint256.Int).SetAllOne()
@@ -637,34 +686,134 @@ func TestRedemptionValidationBeforeResources(t *testing.T) {
 func paymentKeystoreParams(t *testing.T, endpoint string) Params {
 	t.Helper()
 	return Params{
+		Settings:          nodeconfig.Settings{Network: "test"},
 		RedeemerTxTimeout: 5 * time.Minute, RedeemerMaxTxReplacements: 1,
 
 		Listen: boa.HTTPBind{AddrPort: netip.MustParseAddrPort("127.0.0.1:0")}, MetricsListen: boa.HTTPBind{AddrPort: netip.MustParseAddrPort("127.0.0.1:0")}, ServiceURL: boa.Text[*url.URL]{Value: mustURL(t, "http://127.0.0.1:8935")},
 		BootstrapSecret: "test", HeartbeatInterval: time.Hour, HeartbeatTTL: 2 * time.Hour,
 		RedeemerDB: filepath.Join(t.TempDir(), "payments.sqlite"), RPCURL: mustURL(t, endpoint),
-		ChainID: new(uint64(1)), Controller: new(ethcommon.HexToAddress("0x0000000000000000000000000000000000001000")),
+		OrchestratorAddress: new(ethcommon.HexToAddress("0x5678")),
+		ChainID:             new(uint64(1)), Controller: new(ethcommon.HexToAddress("0x0000000000000000000000000000000000001000")),
 		WeiPerUSD: big.NewRat(1, 1), TicketFaceValue: uint256.NewInt(1), TicketWinProb: uint256.NewInt(1),
 	}
+}
+
+func TestOnchainRedemptionRequiresRecipient(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		recipient *ethcommon.Address
+	}{
+		{name: "missing"},
+		{name: "zero", recipient: new(ethcommon.Address)},
+	} {
+		for _, mode := range []string{"local", "remote"} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				p := paymentKeystoreParams(t, "http://127.0.0.1:1")
+				p.OrchestratorAddress = tc.recipient
+				if mode == "remote" {
+					p.RedeemerURL = mustURL(t, "http://127.0.0.1:1")
+				}
+				require.ErrorContains(t, Serve(t.Context(), p, io.Discard), "requires --orchestrator-address")
+				require.NoFileExists(t, p.RedeemerDB)
+			})
+		}
+	}
+}
+
+func TestLocalRedemptionWalletRejectedBeforeStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		sameWallet, accountMismatch bool
+		registered, active          bool
+		activeError, snapshotError  bool
+		wantError                   string
+	}{
+		{name: "same wallet", sameWallet: true, wantError: "keystore matches --orchestrator-address"},
+		{name: "account mismatch", accountMismatch: true, wantError: "--account does not match"},
+		{name: "registered", registered: true, wantError: "select a dedicated gas wallet"},
+		{name: "active", active: true, wantError: "select a dedicated gas wallet"},
+		{name: "active lookup unavailable", activeError: true, wantError: "verify local redemption wallet eligibility"},
+		{name: "snapshot unavailable", snapshotError: true, wantError: "verify local redemption wallet eligibility"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := test.NewRedemptionRPC(t)
+			p := paymentKeystoreParams(t, f.Server.URL)
+			p.KeystoreFile, _ = test.WriteFixedKeystore(t)
+			p.KeystorePassword = new("wrong password must not be used")
+			_, wallet, err := eth.SelectKeystore(p.KeystoreDir(), p.KeystoreFile, nil)
+			require.NoError(t, err)
+			if tc.sameWallet {
+				p.OrchestratorAddress = &wallet
+			}
+			if tc.accountMismatch {
+				p.Account = new(ethcommon.HexToAddress("0x9000"))
+			}
+			f.Mu.Lock()
+			f.Wallet, f.Registered, f.WalletActive = wallet, tc.registered, tc.active
+			f.ActiveError, f.SnapshotError = tc.activeError, tc.snapshotError
+			f.Mu.Unlock()
+			err = Serve(t.Context(), p, io.Discard)
+			require.ErrorContains(t, err, tc.wantError)
+			require.NotContains(t, err.Error(), "cannot decrypt")
+			require.NoFileExists(t, p.RedeemerDB)
+			f.Mu.Lock()
+			defer f.Mu.Unlock()
+			if tc.registered || tc.active || tc.activeError {
+				require.Equal(t, wallet, f.RegisteredAccount)
+				require.Equal(t, wallet, f.ActiveRecipient)
+			} else {
+				require.Zero(t, f.ContractCalls)
+			}
+		})
+	}
+}
+
+func TestLocalRedemptionKeyMustMatchVerifiedWallet(t *testing.T) {
+	f := test.NewRedemptionRPC(t)
+	p := paymentKeystoreParams(t, f.Server.URL)
+	p.KeystoreFile, p.KeystorePasswordFile = test.WriteFixedKeystore(t)
+	var keystore map[string]json.RawMessage
+	data, err := os.ReadFile(p.KeystoreFile)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &keystore))
+	wallet := ethcommon.HexToAddress("0x9000")
+	keystore["address"], err = json.Marshal(wallet)
+	require.NoError(t, err)
+	data, err = json.Marshal(keystore)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p.KeystoreFile, data, 0600))
+	f.Mu.Lock()
+	f.Wallet = wallet
+	f.Mu.Unlock()
+	require.ErrorContains(t, Serve(t.Context(), p, io.Discard), "does not match the verified keystore address")
+	require.NoFileExists(t, p.RedeemerDB)
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	require.Equal(t, wallet, f.RegisteredAccount)
 }
 
 func TestPaymentKeystoreFailuresBeforeStartup(t *testing.T) {
 	t.Setenv("LIVEPEER_ORCHESTRATOR_NETWORK", "test")
 	path, passwordPath := test.WriteKeystore(t, nil)
 	require.NoError(t, os.WriteFile(passwordPath, []byte("wrong-secret"), 0600))
-	var requests atomic.Int32
-	rpc := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
-	defer rpc.Close()
+	f := test.NewRedemptionRPC(t)
+	_, wallet, err := eth.SelectKeystore("", path, nil)
+	require.NoError(t, err)
+	f.Mu.Lock()
+	f.Wallet = wallet
+	f.Mu.Unlock()
 	t.Setenv("LIVEPEER_ORCHESTRATOR_BOOTSTRAP_SECRET", "test")
-	t.Setenv("LIVEPEER_ORCHESTRATOR_RPC_URL", rpc.URL)
+	t.Setenv("LIVEPEER_ORCHESTRATOR_RPC_URL", f.Server.URL)
 	for source, name := range []string{"config", "env", "cli"} {
 		t.Run(name, func(t *testing.T) {
-			p := paymentKeystoreParams(t, rpc.URL)
+			p := paymentKeystoreParams(t, f.Server.URL)
 			paths := [3][2]string{{"/missing/key", "/missing/password"}, {"/missing/key", "/missing/password"}, {"/missing/key", "/missing/password"}}
 			paths[source] = [2]string{path, passwordPath}
 			config := filepath.Join(t.TempDir(), "orchestrator.toml")
 			require.NoError(t, os.WriteFile(config, []byte(fmt.Sprintf("KeystoreFile = %q\nKeystorePasswordFile = %q\n", paths[0][0], paths[0][1])), 0600))
 			args := []string{"--config", config, "--redeemer-db", p.RedeemerDB, "--chain-id", strconv.FormatUint(*p.ChainID, 10),
-				"--controller-address", p.Controller.Hex(), "--wei-per-usd", "1", "--ticket-face-value", "1", "--ticket-win-prob", "1"}
+				"--controller-address", p.Controller.Hex(), "--orchestrator-address", p.OrchestratorAddress.Hex(),
+				"--wei-per-usd", "1", "--ticket-face-value", "1", "--ticket-win-prob", "1"}
 			if source > 0 {
 				t.Setenv("LIVEPEER_ORCHESTRATOR_KEYSTORE_FILE", paths[1][0])
 				t.Setenv("LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD_FILE", paths[1][1])
@@ -675,30 +824,28 @@ func TestPaymentKeystoreFailuresBeforeStartup(t *testing.T) {
 			_, err := execute(t, args...)
 			require.ErrorContains(t, err, "cannot decrypt keystore")
 			require.NotContains(t, err.Error(), "wrong-secret")
-			require.Zero(t, requests.Load())
 			require.NoFileExists(t, p.RedeemerDB)
 		})
 	}
 	for _, paths := range [][2]string{{}, {path, ""}, {"", passwordPath}} {
-		p := paymentKeystoreParams(t, rpc.URL)
+		p := paymentKeystoreParams(t, f.Server.URL)
 		p.KeystoreFile, p.KeystorePasswordFile = paths[0], paths[1]
 		p.DataDir = t.TempDir()
 		err := Serve(t.Context(), p, io.Discard)
 		if paths[1] == "" {
-			require.ErrorContains(t, err, "on-chain payment requires")
+			require.ErrorContains(t, err, "local redemption requires --keystore-password-file")
 		} else {
 			require.ErrorContains(t, err, "keystore directory")
 		}
 		require.NotContains(t, err.Error(), "wrong-secret")
-		require.Zero(t, requests.Load())
 		require.NoFileExists(t, p.RedeemerDB)
 		if paths[0] != "" || paths[1] != "" {
-			// Either path alone requests paid mode; never silently start free.
+			// Either path alone requests on-chain redemption.
 			p = Params{BootstrapSecret: "test", KeystoreFile: paths[0], KeystorePasswordFile: paths[1]}
-			require.ErrorContains(t, p.Validate(), "on-chain payment requires")
+			require.ErrorContains(t, p.Validate(), "requires --orchestrator-address")
 		}
 	}
-	require.ErrorContains(t, (Params{BootstrapSecret: "test", KeystorePassword: new("")}).Validate(), "on-chain payment requires")
+	require.ErrorContains(t, (Params{BootstrapSecret: "test", KeystorePassword: new("")}).Validate(), "requires --orchestrator-address")
 }
 
 func TestDefaultStorageAndRecovery(t *testing.T) {

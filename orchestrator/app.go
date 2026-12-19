@@ -35,8 +35,8 @@ import (
 type Params struct {
 	ConfigFile string `name:"config" configfile:"optional-default" basepath:"source" default:"config.toml" boa:"noconfig" descr:"Configuration file; empty disables discovery"`
 	nodeconfig.Settings
-	Account                   *ethcommon.Address `descr:"Keystore account address"`
-	OrchestratorAddress       *ethcommon.Address `descr:"Registered orchestrator address receiving ticket payments; defaults to the keystore account"`
+	Account                   *ethcommon.Address `descr:"Local redemption wallet address"`
+	OrchestratorAddress       *ethcommon.Address `descr:"Registered orchestrator address receiving tickets"`
 	ETHUSDFeed                *ethcommon.Address `name:"eth-usd-feed" descr:"ETH/USD oracle address, alternative to a fixed wei-per-usd rate"`
 	PriceMaxAge               time.Duration      `default:"2h" descr:"Maximum age of the oracle observation"`
 	Listen                    boa.HTTPBind       `default:"127.0.0.1:8935" descr:"Public HTTP listener"`
@@ -128,20 +128,17 @@ func (p Params) Validate() error {
 	}
 	if p.paymentsRequested() {
 		if p.Network == "offchain" {
-			return errors.New("on-chain payments require an explicit on-chain --network (or LIVEPEER_ORCHESTRATOR_NETWORK), e.g. '--network arbitrum-one-mainnet'")
+			return errors.New("on-chain ticket redemption requires an explicit --network (or LIVEPEER_ORCHESTRATOR_NETWORK), e.g. '--network arbitrum-one-mainnet'")
 		}
-		if p.OrchestratorAddress != nil && *p.OrchestratorAddress == (ethcommon.Address{}) {
-			return errors.New("--orchestrator-address must be a nonempty Ethereum address")
+		if p.OrchestratorAddress == nil || *p.OrchestratorAddress == (ethcommon.Address{}) {
+			return errors.New("on-chain ticket redemption requires --orchestrator-address (OrchestratorAddress) set to your registered public address")
 		}
-		if (p.RedeemerURL == nil && p.KeystorePassword == nil && p.KeystorePasswordFile == "") || p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil {
-			return errors.New("on-chain payment requires --redeemer-db, LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
+		if p.RedeemerDB == "" || p.RPCURL == nil || p.ChainID == nil || p.Controller == nil || (p.WeiPerUSD == nil && p.ETHUSDFeed == nil) || p.TicketFaceValue == nil {
+			return errors.New("on-chain ticket redemption requires --redeemer-db, LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id, --controller-address, --wei-per-usd or --eth-usd-feed, and --ticket-face-value")
 		}
 		if p.RedeemerURL != nil {
 			if _, err := redemption.RedeemerURL(p.RedeemerURL); err != nil {
 				return err
-			}
-			if p.OrchestratorAddress == nil {
-				return errors.New("remote redemption requires --orchestrator-address")
 			}
 			if _, err := destination.New("redeemer", p.RedeemerGrants); err != nil {
 				return err
@@ -149,6 +146,8 @@ func (p Params) Validate() error {
 			if p.Account != nil || p.KeystoreFile != "" || p.KeystorePassword != nil || p.KeystorePasswordFile != "" || p.RedeemerMaxFeePerGas != nil {
 				return errors.New("remote redemption does not use local wallet or transaction settings")
 			}
+		} else if p.KeystorePassword == nil && p.KeystorePasswordFile == "" {
+			return errors.New("local redemption requires --keystore-password-file or LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD for the dedicated gas wallet")
 		}
 		if *p.Controller == (ethcommon.Address{}) {
 			return errors.New("--controller-address must be a nonempty Ethereum address")
@@ -395,10 +394,18 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	var paymentChainID *big.Int
 	if p.paymentsRequested() {
 		registry.SetWeiPerUSD(p.WeiPerUSD)
+		recipient := *p.OrchestratorAddress
+		var wallet ethcommon.Address
 		if p.RedeemerURL == nil {
-			redeemerKey, err = eth.OpenAccount(p.KeystoreDir(), p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile, p.Account)
+			p.KeystoreFile, wallet, err = eth.SelectKeystore(p.KeystoreDir(), p.KeystoreFile, p.Account)
 			if err != nil {
-				return fmt.Errorf("open payment keystore (check --keystore-file or --data-dir and --account, and LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD or --keystore-password-file): %w", err)
+				return fmt.Errorf("select local redemption keystore (check --keystore-file or --data-dir and --account): %w", err)
+			}
+			if p.Account != nil && *p.Account != wallet {
+				return errors.New("--account does not match the local redemption keystore address")
+			}
+			if wallet == recipient {
+				return errors.New("local redemption keystore matches --orchestrator-address. Select a dedicated gas wallet with --keystore-file or --account")
 			}
 		}
 		rpc, err := eth.NewRPC(p.RPCURL, nil)
@@ -411,11 +418,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 		if err := rpc.CheckChainID(parent, paymentChainID); err != nil {
 			return fmt.Errorf("verify payment RPC chain ID (check LIVEPEER_ORCHESTRATOR_RPC_URL or --rpc-url-file, --chain-id and --network): %w", err)
 		}
-		redeemerDB, err = OpenRedeemerDB(p.RedeemerDB)
-		if err != nil {
-			return fmt.Errorf("open payment database %q (--redeemer-db or LIVEPEER_ORCHESTRATOR_REDEEMER_DB): %w", p.RedeemerDB, err)
-		}
-		defer redeemerDB.Close()
 		contracts, err := eth.NewContracts(rpc, *p.Controller)
 		if err != nil {
 			return fmt.Errorf("initialize payment contract bindings: %w", err)
@@ -425,6 +427,26 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 		}
 		contracts.CheckRedemptionCost = true
 		paymentChain = eth.PaymentChain{Contracts: contracts}
+		if p.RedeemerURL == nil {
+			if err := paymentChain.CheckRedeemerWallet(parent, wallet); err != nil {
+				if errors.Is(err, eth.ErrRedeemerIsOrchestrator) {
+					return fmt.Errorf("select a dedicated gas wallet with --keystore-file or --account: %w", err)
+				}
+				return fmt.Errorf("verify local redemption wallet eligibility (check --rpc-url-file or LIVEPEER_ORCHESTRATOR_RPC_URL, and --controller-address): %w", err)
+			}
+			redeemerKey, err = eth.OpenKeystore(p.KeystoreFile, p.KeystorePassword, p.KeystorePasswordFile)
+			if err != nil {
+				return fmt.Errorf("unlock local redemption keystore (check --keystore-file and --keystore-password-file or LIVEPEER_ORCHESTRATOR_KEYSTORE_PASSWORD): %w", err)
+			}
+			if redeemerKey.Address() != wallet {
+				return errors.New("local redemption key does not match the verified keystore address. Check --keystore-file or --account")
+			}
+		}
+		redeemerDB, err = OpenRedeemerDB(p.RedeemerDB)
+		if err != nil {
+			return fmt.Errorf("open payment database %q (--redeemer-db or LIVEPEER_ORCHESTRATOR_REDEEMER_DB): %w", p.RedeemerDB, err)
+		}
+		defer redeemerDB.Close()
 		observedChain = paymentChain
 		if p.ETHUSDFeed != nil {
 			rate, until, err := contracts.WeiPerUSD(parent, *p.ETHUSDFeed, p.PriceMaxAge)
@@ -434,13 +456,6 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 			}
 			registry.setRate(rate, until)
 			registry.metrics.Add("price_feed_updates_total", 1, observability.Labels{"outcome": "success"})
-		}
-		var recipient ethcommon.Address
-		if redeemerKey != nil {
-			recipient = redeemerKey.Address()
-		}
-		if p.OrchestratorAddress != nil {
-			recipient = *p.OrchestratorAddress
 		}
 		target := "chain"
 		if p.RedeemerURL != nil {
@@ -456,7 +471,7 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 		observedChain.Observer = eth.NewPaymentObserver(paymentChain, p.Network == nodeconfig.Mainnet, recipient)
 		engine, err = NewAdaptivePaymentEngine(redeemerDB, observedChain, recipient, p.TicketFaceValue.ToBig(), p.ticketSizing())
 		if err != nil {
-			return fmt.Errorf("initialize payment engine (check --account and ticket sizing settings): %w", err)
+			return fmt.Errorf("initialize payment engine (check --orchestrator-address and ticket sizing settings): %w", err)
 		}
 	}
 	registry.proxyTemplate = p.ProxyURLTemplate
