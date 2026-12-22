@@ -12,5 +12,5 @@ HealthCode = 200
 
 # [Runners.GPU]
 # ID = "0"
-# Name = "H100"
+# Name = "NVIDIA H100 80GB HBM3"
 # VRAMMB = 80000

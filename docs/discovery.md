@@ -62,6 +62,10 @@ omits the metadata entry or runner entries, respectively. Disabling both returns
 `[]` and stops collection. Oversized responses are served with a warning, but
 signers reject responses larger than 3 MiB.
 
+Add `gpu` to return only runners with a matching GPU name, for example
+`GET /discovery?gpu=H100`. It matches as the signer's filter does; see
+[GPU filters](http-api.md#gpu-filters).
+
 The metrics listener defaults to `127.0.0.1:8940` and serves `/healthz`,
 `/readyz`, and `/metrics`, including source health, cached inventory, refresh
 results, and `livepeer_discovery_up`. See [metrics and events](metrics.md).

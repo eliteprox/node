@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,7 +83,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Close() { s.collector.Close() }
 
 func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
-	body, err := s.discoveryBody(r.Context())
+	// Like the signer, use what parses and filter by gpu if it was supplied at all.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values, filter := query["gpu"]
+	var gpu *discovery.GPUFilter
+	if filter || err != nil && discovery.HasQueryKey(r.URL.RawQuery, "gpu") {
+		gpu = discovery.NewGPUFilter(values)
+	}
+	body, err := s.discoveryBody(r.Context(), gpu)
 	if err != nil {
 		http.Error(w, "cannot encode discovery inventory", http.StatusInternalServerError)
 		return
@@ -91,8 +99,10 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-func (s *Server) discoveryBody(ctx context.Context) ([]byte, error) {
-	body, err := json.Marshal(s.discoveryResponse())
+// discoveryBody encodes the inventory, keeping only runners that a non-nil gpu
+// filter selects.
+func (s *Server) discoveryBody(ctx context.Context, gpu *discovery.GPUFilter) ([]byte, error) {
+	body, err := json.Marshal(s.discoveryResponse(gpu))
 	if err != nil {
 		return nil, fmt.Errorf("cannot encode discovery inventory: %w", err)
 	}
@@ -113,7 +123,7 @@ func (s *Server) dump(ctx context.Context, out io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	body, err := s.discoveryBody(ctx)
+	body, err := s.discoveryBody(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -142,7 +152,7 @@ func (d *Server) Run(ctx context.Context) {
 	d.collector.Run(ctx, d.interval)
 }
 
-func (s *Server) discoveryResponse() []discoveryResponseEntry {
+func (s *Server) discoveryResponse(gpu *discovery.GPUFilter) []discoveryResponseEntry {
 	nodes := []discoveryNode{}
 	entries := []discoveryEntry{}
 	for _, snapshot := range s.collector.Snapshots() {
@@ -167,6 +177,10 @@ func (s *Server) discoveryResponse() []discoveryResponseEntry {
 		result = append(result, discoveryResponseEntry{Nodes: nodes})
 	}
 	for _, entry := range discovery.Merge(entries) {
+		if gpu != nil {
+			// Merge returns new runner lists, so filter them in place.
+			entry.Runners = slices.DeleteFunc(entry.Runners, func(r discoveryRunner) bool { return !gpu.Selects(r.gpuName()) })
+		}
 		if len(entry.Runners) > 0 {
 			result = append(result, discoveryResponseEntry{discoveryEntry: &entry})
 		}
@@ -181,7 +195,17 @@ type discoveryRunner struct {
 	App        string `json:"app"`
 	ObservedAt string `json:"observed_at"`
 	OpenAPIURL string `json:"openapi_url"`
-	data       json.RawMessage
+	GPU        *struct {
+		Name string `json:"name"`
+	} `json:"gpu"`
+	data json.RawMessage
+}
+
+func (r discoveryRunner) gpuName() string {
+	if r.GPU == nil {
+		return ""
+	}
+	return r.GPU.Name
 }
 
 func validRunnerFields(fields map[string]json.RawMessage, prefix string) bool {

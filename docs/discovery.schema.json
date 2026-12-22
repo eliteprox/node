@@ -140,7 +140,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "description": "GPU identifier." },
-        "name": { "type": "string", "description": "GPU name." },
+        "name": { "type": "string", "description": "GPU model name, ideally as NVML reports it, for example NVIDIA H100 80GB HBM3." },
         "vram_mb": { "type": "integer", "description": "GPU memory in MB." }
       },
       "additionalProperties": true

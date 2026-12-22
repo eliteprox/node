@@ -277,18 +277,18 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query, queryErr := url.ParseQuery(r.URL.RawQuery)
-	appFilter := query["app"]
-	gpuFilter := query["gpu"]
+	appFilter, filterByApp := query["app"]
+	gpuValues, filterByGPU := query["gpu"]
 	orchestratorFilter, filterByOrchestrator := query["orchestrator"]
-	if queryErr != nil && !filterByOrchestrator {
-		// ParseQuery drops malformed values, so recover whether the filter was supplied.
-		for part := range strings.SplitSeq(r.URL.RawQuery, "&") {
-			key, _, _ := strings.Cut(part, "=")
-			if key, err := url.QueryUnescape(key); err == nil && key == "orchestrator" {
-				filterByOrchestrator = true
-				break
-			}
-		}
+	if queryErr != nil {
+		// ParseQuery drops malformed values, so recover whether the filters were supplied.
+		filterByApp = filterByApp || discovery.HasQueryKey(r.URL.RawQuery, "app")
+		filterByGPU = filterByGPU || discovery.HasQueryKey(r.URL.RawQuery, "gpu")
+		filterByOrchestrator = filterByOrchestrator || discovery.HasQueryKey(r.URL.RawQuery, "orchestrator")
+	}
+	var gpuFilter *discovery.GPUFilter
+	if filterByGPU {
+		gpuFilter = discovery.NewGPUFilter(gpuValues)
 	}
 	inventories := []discovery.Entry[discoveredRunner]{}
 	observations := map[string]time.Time{}
@@ -309,18 +309,16 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered := make([]discoveredRunner, 0, len(entry.Runners))
 		for _, runner := range entry.Runners {
-			if len(appFilter) > 0 && !slices.ContainsFunc(appFilter, func(app string) bool {
+			if filterByApp && !slices.ContainsFunc(appFilter, func(app string) bool {
 				return strings.EqualFold(runner.App, app)
 			}) {
 				continue
 			}
 			name := ""
 			if runner.GPU != nil {
-				name = strings.TrimSpace(runner.GPU.Name)
+				name = runner.GPU.Name
 			}
-			if len(gpuFilter) > 0 && !slices.ContainsFunc(gpuFilter, func(gpu string) bool {
-				return strings.EqualFold(name, gpu)
-			}) {
+			if !gpuFilter.Selects(name) {
 				continue
 			}
 			filtered = append(filtered, runner)

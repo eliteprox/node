@@ -58,10 +58,10 @@ func TestDiscoverySourcePolicy(t *testing.T) {
 	s := discoveryTestServer(t, upstream.URL+"/deployment")
 	s.collector.MaxFailures = 1
 	s.collector.Refresh(t.Context(), false)
-	require.Len(t, s.discoveryResponse(), 3)
-	require.Equal(t, upstream.URL+"/deployment", s.discoveryResponse()[0].Nodes[0].URL)
+	require.Len(t, s.discoveryResponse(nil), 3)
+	require.Equal(t, upstream.URL+"/deployment", s.discoveryResponse(nil)[0].Nodes[0].URL)
 	s.collector.Refresh(t.Context(), false)
-	require.Empty(t, s.discoveryResponse())
+	require.Empty(t, s.discoveryResponse(nil))
 	require.Equal(t, int32(2), calls.Load(), "neither redirects nor advertised nodes may be followed")
 }
 
@@ -75,7 +75,7 @@ func TestDiscoveryWorkerSchedulingAndCancellation(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := discoveryTestServer(t, "https://child.example")
 				s.advertiseNodes, s.advertiseRunners = flags.nodes, flags.runners
-				require.Empty(t, s.discoveryResponse())
+				require.Empty(t, s.discoveryResponse(nil))
 				snapshot := func() discovery.Snapshot[discoveryRunner] { return s.collector.Snapshots()[0] }
 				var calls atomic.Int32
 				var stall atomic.Bool
@@ -92,7 +92,7 @@ func TestDiscoveryWorkerSchedulingAndCancellation(t *testing.T) {
 				done := make(chan struct{})
 				go func() { defer close(done); s.Run(ctx) }()
 				synctest.Wait()
-				result := s.discoveryResponse()
+				result := s.discoveryResponse(nil)
 				wantEntries := 0
 				if flags.nodes {
 					wantEntries++
@@ -161,14 +161,14 @@ func TestDiscoveryBoundedConcurrencyAndPartialResults(t *testing.T) {
 		require.Equal(t, int32(5), active.Load())
 		close(release)
 		synctest.Wait()
-		partial := s.discoveryResponse()
+		partial := s.discoveryResponse(nil)
 		close(slow)
 		synctest.Wait()
 		require.NotEmpty(t, partial)
 		require.Len(t, partial[0].Nodes, 11, "completed sources are visible while another source stalls")
 		require.Equal(t, int32(12), calls.Load())
 		require.LessOrEqual(t, maxActive.Load(), int32(5))
-		require.Len(t, s.discoveryResponse()[0].Nodes, 12)
+		require.Len(t, s.discoveryResponse(nil)[0].Nodes, 12)
 	})
 }
 
@@ -204,14 +204,14 @@ func TestDiscoveryFailureThreshold(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(childInventory))}, nil
 			})
 			s.collector.Refresh(t.Context(), false)
-			require.Len(t, s.discoveryResponse(), 3)
+			require.Len(t, s.discoveryResponse(nil), 3)
 			status = http.StatusServiceUnavailable
 			for failure := 1; failure <= max(1, threshold); failure++ {
 				s.collector.Refresh(t.Context(), false)
-				require.Equal(t, failure < threshold, len(s.discoveryResponse()) > 1)
+				require.Equal(t, failure < threshold, len(s.discoveryResponse(nil)) > 1)
 				require.Equal(t, failure >= threshold, len(s.collector.Snapshots()) == 0)
 			}
-			require.Empty(t, s.discoveryResponse())
+			require.Empty(t, s.discoveryResponse(nil))
 		})
 	}
 }
@@ -281,6 +281,63 @@ func TestDiscoveryEmptyInventory(t *testing.T) {
 	require.NoError(t, validateDiscoveryJSON(t, discoverySchema(t), data))
 }
 
+func TestDiscoveryGPUFilter(t *testing.T) {
+	const h100 = `{"url":"https://a.example/h100","app":"test","observed_at":"2000-01-01T00:00:00Z","gpu":{"id":"0","name":" NVIDIA H100 80GB HBM3 ","vram_mb":81559}}`
+	const l40s = `{"url":"https://a.example/l40s","app":"test","observed_at":"2000-01-01T00:00:00Z","gpu":{"name":"NVIDIA L40S"}}`
+	const cpu = `{"url":"https://b.example/cpu","app":"test","observed_at":"2000-01-01T00:00:00Z"}`
+	const unnamed = `{"url":"https://b.example/unnamed","app":"test","observed_at":"2000-01-01T00:00:00Z","gpu":{"id":"1"}}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Empty(t, r.URL.RawQuery)
+		_, _ = io.WriteString(w, `[{"address":"https://a.example","runners":[`+h100+`,`+l40s+`]},{"address":"https://b.example","runners":[`+cpu+`,`+unnamed+`]}]`)
+	}))
+	defer upstream.Close()
+	s := discoveryTestServer(t, upstream.URL)
+	s.collector.Refresh(t.Context(), false)
+	server := httptest.NewServer(s)
+	defer server.Close()
+	schema := discoverySchema(t)
+	for _, test := range []struct {
+		query   string
+		runners []string
+	}{
+		{"", []string{h100, l40s, cpu, unnamed}},
+		{"other=x", []string{h100, l40s, cpu, unnamed}},
+		{"gpu=H100", []string{h100}},
+		{"gpu=" + url.QueryEscape("nvidia h100 80gb hbm3"), []string{h100}},
+		{"gpu=l40s&gpu=H100", []string{h100, l40s}},
+		{"gpu=", []string{cpu, unnamed}},
+		{"gpu=+", []string{cpu, unnamed}},
+		{"gpu=A100", nil},
+		// Malformed pairs are dropped, but a gpu filter given only malformed values matches nothing.
+		{"x=%zz", []string{h100, l40s, cpu, unnamed}},
+		{"gpu=H100&x=%zz", []string{h100}},
+		{"gpu=%zz", nil},
+		{"gpu=H100;x", nil},
+		{"x=1;gpu=H100", nil},
+	} {
+		response, err := server.Client().Get(server.URL + "/discovery?" + test.query)
+		require.NoError(t, err)
+		data, err := io.ReadAll(response.Body)
+		require.NoError(t, response.Body.Close())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, response.StatusCode, test.query)
+		require.NoError(t, validateDiscoveryJSON(t, schema, data))
+		var result []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &result))
+		require.Contains(t, result[0], "nodes", "node metadata does not depend on filters")
+		var runners []string
+		for _, entry := range result[1:] {
+			var records []json.RawMessage
+			require.NoError(t, json.Unmarshal(entry["runners"], &records))
+			require.NotEmpty(t, records, test.query)
+			for _, record := range records {
+				runners = append(runners, string(record))
+			}
+		}
+		require.Equal(t, test.runners, runners, test.query)
+	}
+}
+
 func TestDiscoveryPrivateSourcesRequireGrants(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -300,7 +357,7 @@ func TestDiscoveryPrivateSourcesRequireGrants(t *testing.T) {
 			calls.Store(0)
 			s.collector.Refresh(t.Context(), false)
 			require.Equal(t, granted, calls.Load() > 0)
-			require.Equal(t, granted, len(s.discoveryResponse()) > 1)
+			require.Equal(t, granted, len(s.discoveryResponse(nil)) > 1)
 		})
 	}
 }

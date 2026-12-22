@@ -58,6 +58,20 @@ func StaticEndpoint(u *url.URL) (*url.URL, error) {
 	return endpoint, nil
 }
 
+// HasQueryKey reports whether a raw URL query has a pair named key, including
+// a pair that url.ParseQuery drops as malformed. A filter supplied only with
+// malformed values must still filter. ParseQuery drops a whole pair that
+// contains ';', so a key after a ';' counts too.
+func HasQueryKey(rawQuery, key string) bool {
+	for part := range strings.FieldsFuncSeq(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, _, _ := strings.Cut(part, "=")
+		if name, err := url.QueryUnescape(name); err == nil && name == key {
+			return true
+		}
+	}
+	return false
+}
+
 func Read(body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, MaxBody+1))
 	if err != nil || len(data) > MaxBody {

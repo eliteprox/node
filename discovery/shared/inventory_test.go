@@ -149,3 +149,25 @@ func TestMergeRecipientFollowsNewestRunner(t *testing.T) {
 		})
 	}
 }
+
+func TestHasQueryKey(t *testing.T) {
+	for _, test := range []struct {
+		query string
+		has   bool
+	}{
+		{"gpu=H100", true},
+		{"gpu", true},
+		{"app=x&gpu=%ZZ", true},
+		{"gp%75=%ZZ", true},
+		{"gpu=H100;x", true},
+		{"app=x;gpu=H100", true},
+		{"app=x&&;gpu", true},
+		{"", false},
+		{"gpus=H100", false},
+		{"app=gpu", false},
+		{"other=gpu=%ZZ", false},
+		{"g%ZZpu=H100", false},
+	} {
+		require.Equal(t, test.has, HasQueryKey(test.query, "gpu"), test.query)
+	}
+}
