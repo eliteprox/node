@@ -209,7 +209,7 @@ func (s *Server) proxyPaidSingleShot(w http.ResponseWriter, r *http.Request) boo
 		return true
 	}
 	control := s.registry.runnerServiceURL() + "/runner/" + url.PathEscape(appID) + "/session/" + url.PathEscape(id)
-	s.proxy(w, r, s.runnerTransport, target, r.PathValue("app_path"), appID, id, token, control)
+	s.proxy(w, r, s.runnerTransport, target, r.PathValue("app_path"), appID, id, token, control, false)
 	return true
 }
 

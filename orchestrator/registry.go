@@ -197,6 +197,11 @@ type session struct {
 	idleDeadline time.Time
 	idleTimer    *time.Timer // nil for sessions without idle tracking
 	inFlight     int
+
+	completionRequested bool
+	completionImmediate bool
+	completionDeadline  time.Time
+	completionTimer     *time.Timer
 }
 
 var errInvalidSessionToken = errors.New("invalid session token")
@@ -217,8 +222,9 @@ type runnerStopped struct{ deadline time.Time }
 func (runnerStopped) Error() string { return "session stopped by runner" }
 
 type sessionProxy struct {
-	target *url.URL
-	runner bool
+	target           *url.URL
+	runner           bool
+	registeredTarget bool
 }
 
 type Registry struct {
@@ -750,7 +756,7 @@ func (r *Registry) reserveWithPrice(id, requestedID string, agreed *appQuote, mo
 	appURL := r.appURL(id, item.Mode, sessionID)
 	if item.Proxy && item.Mode == "persistent" {
 		proxyID := r.newID("", 10, nil)
-		sess.Proxies[proxyID] = sessionProxy{target: target, runner: true}
+		sess.Proxies[proxyID] = sessionProxy{target: target, runner: true, registeredTarget: true}
 		r.proxies[proxyID] = sess
 		appURL = r.proxyURL(proxyID)
 	}
@@ -870,6 +876,9 @@ func (r *Registry) releaseLocked(id, sid string, cause error, reasons ...string)
 	if sess.idleTimer != nil {
 		sess.idleTimer.Stop()
 	}
+	if sess.completionTimer != nil {
+		sess.completionTimer.Stop()
+	}
 	reason := "released"
 	if len(reasons) != 0 {
 		reason = reasons[0]
@@ -914,10 +923,54 @@ func (r *Registry) startIdleTimerLocked(id string, sess *session) {
 }
 
 func (r *Registry) expireIdleLocked(id string, sess *session) bool {
-	if sess.inFlight != 0 || time.Now().Before(sess.idleDeadline) {
+	if sess.completionRequested || sess.inFlight != 0 || time.Now().Before(sess.idleDeadline) {
 		return false
 	}
 	r.releaseLocked(id, sess.ID, nil, "idle_timeout")
+	return true
+}
+
+// requestCompletion lets the first signal set the delay and an explicit now
+// shorten an active window. Its deadline can still expire during that response.
+func (r *Registry) requestCompletion(id string, sess *session, delay time.Duration, expedite bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item := r.apps[id]
+	if item == nil || item.Sessions[sess.ID] != sess || sess.identity.Mode != "persistent" {
+		return false
+	}
+	if sess.completionRequested && (!expedite || sess.completionImmediate || sess.completionDeadline.IsZero()) {
+		return false
+	}
+	sess.completionRequested = true
+	sess.completionImmediate = delay == 0
+	return true
+}
+
+func (r *Registry) startCompletionTimer(id string, sess *session, delay time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if item := r.apps[id]; item == nil || item.Sessions[sess.ID] != sess {
+		return
+	}
+	sess.completionDeadline = time.Now().Add(delay)
+	if r.expireCompletionLocked(id, sess) {
+		return
+	}
+	sess.completionTimer = time.AfterFunc(time.Until(sess.completionDeadline), func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if item := r.apps[id]; item != nil && item.Sessions[sess.ID] == sess {
+			r.expireCompletionLocked(id, sess)
+		}
+	})
+}
+
+func (r *Registry) expireCompletionLocked(id string, sess *session) bool {
+	if sess.completionDeadline.IsZero() || time.Now().Before(sess.completionDeadline) {
+		return false
+	}
+	r.releaseLocked(id, sess.ID, nil, "app_completed")
 	return true
 }
 
@@ -933,6 +986,12 @@ func (r *Registry) beginProxyRequest(id, sid, token string) (sess *session, coun
 	sess = item.Sessions[sid]
 	if sess == nil || sess.pending || sess.Token != token {
 		return nil, false
+	}
+	if sess.completionRequested {
+		if r.expireCompletionLocked(id, sess) {
+			return nil, false
+		}
+		return sess, false
 	}
 	if sess.idleTimer == nil {
 		return sess, false
@@ -952,6 +1011,9 @@ func (r *Registry) endProxyRequest(id string, sess *session, forwarded bool) {
 	defer r.mu.Unlock()
 	if item := r.apps[id]; item != nil && item.Sessions[sess.ID] == sess {
 		sess.inFlight--
+		if sess.completionRequested {
+			return
+		}
 		if forwarded {
 			sess.idleDeadline = time.Now().Add(r.idleTimeout)
 		}
@@ -997,7 +1059,7 @@ func (r *Registry) validSessionToken(id, sid, token string) bool {
 	return item != nil && item.Sessions[sid] != nil && !item.Sessions[sid].pending && equalSecret(item.Sessions[sid].Token, token)
 }
 
-func (r *Registry) addProxy(id, sid, token string, target *url.URL) (string, error) {
+func (r *Registry) addProxy(id, sid, token string, proxy sessionProxy) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	item := r.apps[id]
@@ -1008,7 +1070,7 @@ func (r *Registry) addProxy(id, sid, token string, target *url.URL) (string, err
 		return "", errors.New("too many session proxies")
 	}
 	proxyID := r.newID("", 10, nil)
-	item.Sessions[sid].Proxies[proxyID] = sessionProxy{target: target}
+	item.Sessions[sid].Proxies[proxyID] = proxy
 	r.proxies[proxyID] = item.Sessions[sid]
 	return proxyID, nil
 }

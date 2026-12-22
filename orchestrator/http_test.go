@@ -134,7 +134,7 @@ func TestSessionCallbackCredentials(t *testing.T) {
 		}
 	}
 	for range 25 {
-		_, err := registry.addProxy("r", sid, token, target)
+		_, err := registry.addProxy("r", sid, token, sessionProxy{target: target})
 		require.NoError(t, err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/runner/r/session/"+sid+"/proxy", strings.NewReader(`{}`))
@@ -192,7 +192,7 @@ func TestProxyExcludedHeaders(t *testing.T) {
 				require.NoError(t, err)
 				target, token, _, err := registry.sessionTarget("persistent", sid)
 				require.NoError(t, err)
-				proxyID, err := registry.addProxy("persistent", sid, token, target)
+				proxyID, err := registry.addProxy("persistent", sid, token, sessionProxy{target: target})
 				require.NoError(t, err)
 				for _, path := range []string{
 					registry.service + "/apps/persistent/session/" + sid + "/app",
@@ -1013,7 +1013,7 @@ func TestAppIDsCannotShadowGeneratedProxies(t *testing.T) {
 			if !automatic {
 				target, token, _, err := registry.sessionTarget("victim", sid)
 				require.NoError(t, err)
-				id, err := registry.addProxy("victim", sid, token, target)
+				id, err := registry.addProxy("victim", sid, token, sessionProxy{target: target})
 				require.NoError(t, err)
 				proxyURL = registry.proxyURL(id)
 			}

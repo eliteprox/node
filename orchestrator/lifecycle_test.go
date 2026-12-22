@@ -54,7 +54,7 @@ func TestRunnerStopDrainsProxy(t *testing.T) {
 				go func() {
 					registry.metrics.HTTP(w, httptest.NewRequest(http.MethodPost, appURL, nil), func(w http.ResponseWriter, r *http.Request) {
 						observability.App(r, registry.identity("r", sid))
-						server.proxy(w, r, transport, target, "", "r", sid, token, "")
+						server.proxy(w, r, transport, target, "", "r", sid, token, "", true)
 					})
 					done <- time.Now()
 				}()

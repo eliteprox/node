@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
+	"net/textproto"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,8 +27,9 @@ import (
 )
 
 const (
-	maxControlBody     = 1 << 20
-	maxTrickleChannels = 1024
+	maxControlBody        = 1 << 20
+	maxTrickleChannels    = 1024
+	sessionCompleteHeader = "Livepeer-Session-Complete"
 )
 
 type Server struct {
@@ -433,24 +435,29 @@ func (s *Server) createProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TargetURL string `json:"target_url"`
+		TargetURL json.RawMessage `json:"target_url"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, "invalid proxy JSON")
 		return
 	}
-	var target *url.URL
+	var targetURL string
+	if body.TargetURL != nil && json.Unmarshal(body.TargetURL, &targetURL) != nil {
+		fail(w, http.StatusBadRequest, "invalid proxy JSON")
+		return
+	}
+	proxy := sessionProxy{registeredTarget: body.TargetURL == nil}
 	var err error
-	if body.TargetURL == "" {
-		target, _, _, err = s.registry.sessionTarget(r.PathValue("app_id"), r.PathValue("session_id"))
+	if targetURL == "" {
+		proxy.target, _, _, err = s.registry.sessionTarget(r.PathValue("app_id"), r.PathValue("session_id"))
 	} else {
-		target, err = destination.ParseURL(body.TargetURL)
+		proxy.target, err = destination.ParseURL(targetURL)
 	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id, err := s.registry.addProxy(r.PathValue("app_id"), r.PathValue("session_id"), r.Header.Get("Livepeer-Session-Token"), target)
+	id, err := s.registry.addProxy(r.PathValue("app_id"), r.PathValue("session_id"), r.Header.Get("Livepeer-Session-Token"), proxy)
 	if err != nil {
 		status := http.StatusForbidden
 		if errors.Is(err, errInvalidSessionToken) {
@@ -470,7 +477,7 @@ func (s *Server) proxySession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	control := s.registry.runnerServiceURL() + "/runner/" + url.PathEscape(r.PathValue("app_id")) + "/session/" + url.PathEscape(r.PathValue("session_id"))
-	s.proxy(w, r, s.runnerTransport, target, r.PathValue("app_path"), r.PathValue("app_id"), r.PathValue("session_id"), token, control)
+	s.proxy(w, r, s.runnerTransport, target, r.PathValue("app_path"), r.PathValue("app_id"), r.PathValue("session_id"), token, control, true)
 }
 
 func (s *Server) proxySingleShot(w http.ResponseWriter, r *http.Request) {
@@ -491,7 +498,7 @@ func (s *Server) proxySingleShot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	control := s.registry.runnerServiceURL() + "/runner/" + url.PathEscape(appID) + "/session/" + id
-	s.proxy(w, r, s.runnerTransport, target, r.PathValue("app_path"), appID, id, token, control)
+	s.proxy(w, r, s.runnerTransport, target, r.PathValue("app_path"), appID, id, token, control, false)
 }
 
 func (s *Server) proxyGenerated(w http.ResponseWriter, r *http.Request) {
@@ -511,7 +518,7 @@ func (s *Server) proxyGenerated(w http.ResponseWriter, r *http.Request) {
 	if target.runner {
 		transport = s.runnerTransport
 	}
-	s.proxy(w, r, transport, target.target, r.PathValue("app_path"), appID, sid, token, control)
+	s.proxy(w, r, transport, target.target, r.PathValue("app_path"), appID, sid, token, control, target.registeredTarget)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -520,7 +527,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 var errSessionNotFound = errors.New("session not found")
 
-func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.RoundTripper, target *url.URL, appPath, appID, sid, token, control string) {
+func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.RoundTripper, target *url.URL, appPath, appID, sid, token, control string, registeredTarget bool) {
 	kind := "runner"
 	if transport == s.proxyTransport {
 		kind = "session_proxy"
@@ -531,7 +538,12 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	var finish func()
+	var (
+		finish             func()
+		admitted           *session
+		completionAccepted bool
+		completionDelay    time.Duration
+	)
 	defer func() {
 		if finish != nil {
 			finish()
@@ -546,6 +558,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 			if sess == nil || sess.ctx.Err() != nil {
 				return nil, errSessionNotFound
 			}
+			admitted = sess
 			stop := context.AfterFunc(sess.ctx, func() {
 				if stopped, ok := context.Cause(sess.ctx).(runnerStopped); ok {
 					// Let the runner finish sending its stop response.
@@ -559,10 +572,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 				cancel()
 			})
 			var forwarded atomic.Bool
-			if counted {
-				trace := &httptrace.ClientTrace{WroteHeaders: func() { forwarded.Store(true) }}
-				req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+			// ReverseProxy forwards informational responses outside ModifyResponse.
+			// This trace runs before its forwarding trace.
+			trace := &httptrace.ClientTrace{
+				Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+					stripCompletionHeader(http.Header(header))
+					return nil
+				},
 			}
+			if counted {
+				trace.WroteHeaders = func() { forwarded.Store(true) }
+			}
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 			finish = func() {
 				if errors.Is(context.Cause(sess.ctx), errRunnerUnavailable) {
 					observability.Outcome(r, "transport_error")
@@ -573,6 +594,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 				if counted {
 					s.registry.endProxyRequest(appID, sess, forwarded.Load())
 				}
+				if completionAccepted {
+					s.registry.startCompletionTimer(appID, sess, completionDelay)
+				}
 			}
 			resp, err := (upstreamObserver{transport, s.registry.metrics, sess.identity, kind}).RoundTrip(req)
 			if counted && resp != nil {
@@ -580,6 +604,22 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 			}
 			return resp, err
 		}),
+		ModifyResponse: func(resp *http.Response) error {
+			values := resp.Header.Values(sessionCompleteHeader)
+			stripCompletionHeader(resp.Header)
+			resp.Trailer.Del(sessionCompleteHeader)
+			if resp.Body != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+				resp.Body = completionTrailerBody{ReadCloser: resp.Body, response: resp}
+			}
+			if registeredTarget && len(values) == 1 && completionResponse(resp) {
+				value := strings.Trim(values[0], " \t")
+				delay, valid := parseCompletionDelay(value, s.registry.idleTimeout)
+				if valid && s.registry.requestCompletion(appID, admitted, delay, value == "now") {
+					completionAccepted, completionDelay = true, delay
+				}
+			}
+			return nil
+		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			if errors.Is(err, errSessionNotFound) {
@@ -608,6 +648,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 			req.Out.Header.Set("Livepeer-Session-Id", sid)
 			req.Out.Header.Set("Livepeer-Session-Token", token)
 			req.Out.Header.Set("Livepeer-Session-Control", control)
+			stripCompletionHeader(req.Out.Header)
+			req.Out.Trailer.Del(sessionCompleteHeader)
 			excludeCookies(req.Out.Header, s.excludedCookies)
 			for name := range req.Out.Header {
 				if headerExcluded(name, s.excludedHeaders) {
@@ -617,6 +659,59 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func completionResponse(resp *http.Response) bool {
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
+		return false
+	}
+	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent ||
+		(resp.StatusCode >= 400 && resp.StatusCode < 600)
+}
+
+func parseCompletionDelay(value string, idleTimeout time.Duration) (time.Duration, bool) {
+	switch value {
+	case "now":
+		return 0, true
+	case "idle":
+		return idleTimeout, true
+	}
+	if strings.HasPrefix(value, "-") {
+		return 0, false
+	}
+	delay, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, false
+	}
+	return min(delay, idleTimeout), true
+}
+
+func stripCompletionHeader(header http.Header) {
+	header.Del(sessionCompleteHeader)
+	trailers := header.Values("Trailer")
+	header.Del("Trailer")
+	for _, line := range trailers {
+		names := slices.DeleteFunc(strings.Split(line, ","), func(name string) bool {
+			return strings.EqualFold(strings.TrimSpace(name), sessionCompleteHeader)
+		})
+		if len(names) != 0 {
+			header.Add("Trailer", strings.Join(names, ","))
+		}
+	}
+}
+
+type completionTrailerBody struct {
+	io.ReadCloser
+	response *http.Response
+}
+
+func (b completionTrailerBody) Close() error {
+	err := b.ReadCloser.Close()
+	// Transport can populate trailers while reading the body. ReverseProxy closes
+	// the body before forwarding the final trailer map.
+	b.response.Trailer.Del(sessionCompleteHeader)
+	return err
 }
 
 // ReverseProxy's internal messages may include transport-provided error text.

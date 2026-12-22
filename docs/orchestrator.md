@@ -88,6 +88,26 @@ request finishes. Long-running requests such as SSE or WebSockets keep the sessi
 active, as will periodic requests.
 Set `SessionIdleTimeout` to 0 to disable, or a positive duration value such as "1m".
 
+A registered app can complete a persistent session by returning one
+`Livepeer-Session-Complete` header on a finite `200`, `204`, `4xx`, or `5xx`
+response once the result and any advertised artifacts are ready. Node accepts
+the signal on the direct session app route, all automatic app proxy URLs, and
+callback-created proxies that omit `target_url`. Empty and null values count
+as explicit targets. Single-shot sessions, SSE, upgrades, and trailers cannot
+signal completion. Node strips the header from all proxied requests and
+responses.
+
+Use `now` to release when Node finishes proxying the response, `idle` to wait
+for `SessionIdleTimeout`, or a Go duration such as `10s` to set a collection
+window, capped at `SessionIdleTimeout`. When `SessionIdleTimeout` is zero, every
+valid signal acts as `now`. The first accepted signal sets a fixed window, which
+starts when proxying ends, even if the response is aborted. During that window,
+`now` can release the reservation when its response finishes, up to the existing
+deadline. Clients can retry the result and fetch artifacts through the same app
+URL until release.
+At the deadline, Node cancels any remaining transfers and releases capacity.
+Clients can still use `/stop` to release earlier.
+
 When a runner heartbeat omits an app, the orchestrator removes it from discovery
 and stops new sessions while existing sessions drain. The first omission sets the
 deadline; repeated omissions do not extend it. A newer snapshot listing the app
