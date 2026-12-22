@@ -96,7 +96,13 @@ func NewServer(registry *Registry, runnerPolicy, proxyPolicy destination.Policy,
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.registry.metrics.HTTP(w, r, s.serveHTTP)
+	call := s.registry.metrics.HTTP(w, r, s.serveHTTP)
+	if call.App && call.Outcome == "error" && call.StatusCode() >= 500 && s.registry.allowAppFailureLog(call.Identity.Runner) {
+		identity := call.Identity
+		s.logger.Warn("app call failed", "event", "proxy_failed", "operation", "proxy", "outcome", call.Outcome,
+			"error_kind", "http_5xx", "status", call.StatusCode(), "app", identity.App, "app_id", identity.AppID,
+			"runner_id", identity.Runner, "session_id", call.SessionID)
+	}
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +142,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Resolve only known routes before admission so rejected application work is
 	// attributed without turning attacker-supplied runner IDs into label values.
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if pattern != "" && len(parts) >= 3 && parts[0] == "apps" {
+	if proxyID == "" && pattern != "" && len(parts) >= 3 && parts[0] == "apps" {
 		if parts[2] == "app" {
 			observability.App(r, s.registry.identity(parts[1], ""))
 		} else if len(parts) >= 5 && parts[2] == "session" && parts[4] == "app" {
@@ -535,6 +541,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, transport http.Ro
 	logger := s.logger.With("app_id", appID, "session_id", sid)
 	if state := observability.State(r); state != nil {
 		logger = logger.With("runner_id", state.Identity.Runner)
+		state.SessionID = sid
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()

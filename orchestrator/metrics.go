@@ -37,6 +37,18 @@ func (r *Registry) runnerEvent(id string, item *app, event string) {
 	}
 }
 
+func (r *Registry) allowAppFailureLog(runnerID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	owner := r.runners[runnerID]
+	now := time.Now()
+	if owner == nil || now.Before(owner.nextAppFailureLog) {
+		return false
+	}
+	owner.nextAppFailureLog = now.Add(time.Minute)
+	return true
+}
+
 func (r *Registry) collectMetrics(emit observability.Emit) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

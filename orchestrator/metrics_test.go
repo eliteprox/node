@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -276,10 +277,17 @@ func TestUpgradePreservesHalfClose(t *testing.T) {
 }
 
 func TestApplicationMetricsAndInventory(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Test-Session-ID", r.Header.Get("Livepeer-Session-Id"))
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
 	defer upstream.Close()
 	registry, app := reviewServer(t, upstream.URL)
 	defer app.Close()
+	var logs bytes.Buffer
+	app.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	registry.proxyTemplate = "https://{proxy}.apps.example"
+	require.NoError(t, registry.AddStatic(StaticRunner{ID: "other", App: "other", RunnerURL: upstream.URL}))
 	require.NoError(t, registry.AddStatic(StaticRunner{ID: "runner", App: "model", Mode: "single-shot", RunnerURL: upstream.URL, Capacity: 1, Proxy: true}))
 	require.EqualValues(t, 1, test.MetricSum(t, registry.metrics.Registry, "runner_registered", map[string]string{"app": "model"}))
 	for _, state := range []string{"pending", "active"} {
@@ -287,13 +295,19 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 		require.Len(t, samples, 1)
 		require.Zero(t, samples[0].Gauge.GetValue())
 	}
-	for _, path := range []string{"/apps/runner/app", "/run/runner", "/proxy/runner"} {
+	for i, path := range []string{"https://runner.apps.example/apps/other/app", "/apps/runner/app", "/run/runner", "/proxy/runner"} {
 		response := httptest.NewRecorder()
 		app.ServeHTTP(response, httptest.NewRequest("POST", path, nil))
 		require.Equal(t, 503, response.Code)
+		if i == 0 {
+			sessionID := response.Header().Get("Test-Session-ID")
+			require.NotEmpty(t, sessionID)
+			require.Contains(t, logs.String(), "status=503 app=model app_id=runner runner_id=runner session_id="+sessionID)
+		}
 	}
-	require.EqualValues(t, 3, test.MetricSum(t, registry.metrics.Registry, "app_calls_total", map[string]string{"app": "model", "outcome": "error"}))
-	require.EqualValues(t, 3, test.MetricSum(t, registry.metrics.Registry, "upstream_requests_total", map[string]string{"outcome": "http_5xx"}))
+	require.Equal(t, 1, strings.Count(logs.String(), "event=proxy_failed"))
+	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "app_calls_total", map[string]string{"app": "model", "outcome": "error"}))
+	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "upstream_requests_total", map[string]string{"outcome": "http_5xx"}))
 	require.Zero(t, test.MetricSum(t, registry.metrics.Registry, "runner_sessions", nil))
 	// Admission rejection is still an application call, but never an upstream attempt.
 	for range cap(app.streamSlots) {
@@ -304,7 +318,7 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 		<-app.streamSlots
 	}
 	require.EqualValues(t, 1, test.MetricSum(t, registry.metrics.Registry, "app_calls_total", map[string]string{"outcome": "capacity"}))
-	require.EqualValues(t, 3, test.MetricSum(t, registry.metrics.Registry, "upstream_requests_total", nil))
+	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "upstream_requests_total", nil))
 	// An application change affects new sessions, never an existing identity.
 	registry.mu.Lock()
 	registry.apps["runner"].Mode = "persistent"
@@ -316,7 +330,7 @@ func TestApplicationMetricsAndInventory(t *testing.T) {
 	registry.mu.Unlock()
 	require.Equal(t, "model", registry.identity("runner", sid).App)
 	registry.ReleaseBySession(sid)
-	require.EqualValues(t, 4, test.MetricSum(t, registry.metrics.Registry, "session_ends_total", map[string]string{"app": "model"}))
+	require.EqualValues(t, 5, test.MetricSum(t, registry.metrics.Registry, "session_ends_total", map[string]string{"app": "model"}))
 }
 
 func TestPaidDependencyObservationsRecover(t *testing.T) {

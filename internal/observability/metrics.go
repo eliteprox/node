@@ -279,6 +279,7 @@ type Request struct {
 	Operation               string
 	Identity                Identity
 	App                     bool
+	SessionID               string
 	Protocol                string
 	Outcome                 string
 	status                  int
@@ -289,6 +290,8 @@ type Request struct {
 }
 
 type transferCounters struct{ in, out prometheus.Counter }
+
+func (r *Request) StatusCode() int { return r.status }
 
 func (r *Request) trackTransfers(input, output string) {
 	labels := r.Identity.Labels()
@@ -444,7 +447,7 @@ func httpMethod(method string) string {
 
 // HTTP observes the entire handler lifetime, including upgraded connections.
 // httpsnoop preserves the exact optional ResponseWriter interfaces.
-func (m *Metrics) HTTP(w http.ResponseWriter, r *http.Request, serve http.HandlerFunc) {
+func (m *Metrics) HTTP(w http.ResponseWriter, r *http.Request, serve http.HandlerFunc) *Request {
 	s := &Request{metrics: m, Operation: "unknown", Protocol: "http", started: time.Now()}
 	r = r.WithContext(eth.WithRPCWork(context.WithValue(r.Context(), requestKey{}, s), "foreground"))
 	if r.Body != nil {
@@ -579,6 +582,7 @@ func (m *Metrics) HTTP(w http.ResponseWriter, r *http.Request, serve http.Handle
 		}
 	}()
 	serve(wrapped, r)
+	return s
 }
 
 // writeFunc deliberately has no ReaderFrom, so copies report each write.

@@ -160,6 +160,7 @@ type runner struct {
 	Static, Confirmed       bool
 	Seq                     *uint64
 	Apps                    map[string]*app
+	nextAppFailureLog       time.Time
 }
 
 type seqConflict uint64
