@@ -142,9 +142,23 @@ func captureSignerLogs(t *testing.T) *bytes.Buffer {
 
 func TestFixedPaymentAndSignedStateContinuation(t *testing.T) {
 	s, info := testService(t)
+	info.Address = ethcommon.HexToAddress("0x5678").Bytes()
+	info.Transcoder += "/payment?region=us-east"
+	require.NoError(t, s.pricePolicy.setRate(big.NewRat(8, 1), time.Time{}))
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	request := map[string]any{"orchestrator": base64.StdEncoding.EncodeToString(wire.EncodeOrchestratorInfo(info)), "type": "fixed", "ManifestID": "manifest-1"}
 	w := postPayment(t, s, request)
 	require.Equal(t, 200, w.Code, w.Body.String())
+	log := logs.String()
+	require.Contains(t, log, "msg=\"signer signed payment\"")
+	require.Contains(t, log, " manifest_id=manifest-1 ")
+	require.Contains(t, log, " num_tickets=1 ")
+	require.Contains(t, log, " fee_usd=1.25 ")
+	require.Contains(t, log, " orch_address="+ethcommon.BytesToAddress(info.TicketParams.Recipient).Hex()+" ")
+	require.Contains(t, log, fmt.Sprintf(" orch_url=%q ", info.Transcoder))
 	var first paymentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
 	require.Contains(t, string(first.State.State), `"SenderNonce":1`)

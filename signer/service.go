@@ -493,9 +493,11 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	draft.State.FeeWei, draft.State.FeeUSD = draft.Usage.Fee.FloatString(0), nil
+	var feeUSD string
 	if accountingRate != nil && accountingRate.Sign() > 0 {
 		value := new(big.Rat).Quo(draft.Usage.Fee, accountingRate).FloatString(18)
-		draft.State.FeeUSD = new(strings.TrimSuffix(strings.TrimRight(value, "0"), "."))
+		feeUSD = strings.TrimSuffix(strings.TrimRight(value, "0"), ".")
+		draft.State.FeeUSD = &feeUSD
 	}
 	if draft.State.FeeWei == "0" || (draft.State.FeeUSD != nil && *draft.State.FeeUSD == "0") {
 		signerError(w, http.StatusBadRequest, "payment fee is below accounting precision")
@@ -551,5 +553,11 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(response)
 	outcome = "success"
+	slog.With("component", "signer", "event", "sign_payment", "operation", "sign_payment").InfoContext(r.Context(), "signer signed payment",
+		"outcome", "success", "type", req.Type, "app", req.App,
+		"manifest_id", req.ManifestID, "session_id", draft.State.StateID,
+		"orch_address", draft.State.OrchestratorAddress.Hex(), "orch_url", info.Transcoder,
+		"num_tickets", draft.Usage.NumTickets, "fee_wei", draft.State.FeeWei, "fee_usd", feeUSD,
+		"sequence_number", draft.State.SequenceNumber, "elapsed_ms", time.Since(start).Milliseconds())
 	s.metrics.Add("signer_tickets_total", float64(draft.Usage.NumTickets), observability.Labels{"type": req.Type})
 }
