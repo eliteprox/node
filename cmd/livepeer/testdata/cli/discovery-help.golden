@@ -14,6 +14,7 @@ Flags:
       --advertise-runners[=true|false]   Advertise collected runners (env: LIVEPEER_DISCOVERY_ADVERTISE_RUNNERS) (default true)
   -r, --refresh-interval duration        Discovery inventory refresh interval (env: LIVEPEER_DISCOVERY_REFRESH_INTERVAL) (default 5m0s)
       --max-failed-refreshes int         Consecutive failed refreshes before eviction (env: LIVEPEER_DISCOVERY_MAX_FAILED_REFRESHES) (default 6)
+      --max-body int                     Largest source response to accept, in bytes; zero applies the 3 MiB default (env: LIVEPEER_DISCOVERY_MAX_BODY) (default 3145728)
   -g, --grants strings                   Private discovery IP[:port] or CIDR grants (env: LIVEPEER_DISCOVERY_GRANTS)
   -p, --print-config[=true|false]        Print TOML configuration
       --dump[=true|false]                Query discovery sources once, print JSON inventory, and exit

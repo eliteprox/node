@@ -88,6 +88,22 @@ func TestCollectorCacheLifecycle(t *testing.T) {
 	require.Zero(t, c.Snapshots()[0].Failures)
 }
 
+func TestCollectorCustomResponseLimit(t *testing.T) {
+	body := envelope(candidate("1999-01-01T00:00:00Z"))
+	status := 200
+	c := &Collector[record]{MaxFailures: 6, MaxBody: 64, Client: &http.Client{Transport: collectorTransport(func(*http.Request) (*http.Response, error) { return collectorResponse(status, body), nil })}}
+	c.SetSources([]*url.URL{{Scheme: "https", Host: "source.example"}})
+	c.Refresh(t.Context(), false)
+	require.Empty(t, c.Snapshots(), "a response over the configured limit fails the refresh")
+	status = 500
+	c.Refresh(t.Context(), false)
+	require.Empty(t, c.Snapshots())
+	status = 200
+	body = "[]"
+	c.Refresh(t.Context(), false)
+	require.Len(t, c.Snapshots(), 1, "an empty inventory is under any limit")
+}
+
 func TestCollectorSourceChangesDuringRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := &url.URL{Scheme: "https", Host: "a.example"}, &url.URL{Scheme: "https", Host: "b.example"}

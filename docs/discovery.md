@@ -34,8 +34,10 @@ as `127.0.0.1:8935` for a local orchestrator. Redirects and URLs in returned
 node metadata are not followed.
 
 Refreshes run at startup and every `RefreshInterval` (default `5m`), with at most
-five concurrent requests, a three-second timeout, and a 3 MiB limit per response.
-HTTPS uses system trust. A successful response replaces that source's inventory,
+five concurrent requests, a three-second timeout, and a per-response size limit of
+`MaxBody` bytes (`--max-body`, default `3145728`, 3 MiB; `0` applies the same
+default). Raise it when an aggregate source publishes a larger inventory. HTTPS
+uses system trust. A successful response replaces that source's inventory,
 including when empty. Failures retain the cached inventory and last successful
 query time until `MaxFailedRefreshes` consecutive failures (default `6`). Set `0`
 to evict on the first failure. Polling continues after eviction.
@@ -60,7 +62,8 @@ discovery has no public identity of its own. See the
 rules. `AdvertiseNodes` and `AdvertiseRunners` default to `true`; disabling either
 omits the metadata entry or runner entries, respectively. Disabling both returns
 `[]` and stops collection. Oversized responses are served with a warning, but
-signers reject responses larger than 3 MiB.
+signers reject responses larger than their `DiscoveryMaxBody` limit (3 MiB by
+default).
 
 Add `gpu` to return only runners with a matching GPU name, for example
 `GET /discovery?gpu=H100`. It matches as the signer's filter does; see

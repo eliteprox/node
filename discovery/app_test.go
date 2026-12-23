@@ -89,15 +89,15 @@ func TestDiscoveryConfigDefaultsAndPrecedence(t *testing.T) {
 	out, err := execute(t, "--config=", "--print-config")
 	require.NoError(t, err)
 	require.NotContains(t, out, "\nNodes =")
-	for _, value := range []string{`Listen = "127.0.0.1:8939"`, `MetricsListen = "127.0.0.1:8940"`, `AdvertiseNodes = true`, `AdvertiseRunners = true`, `MaxFailedRefreshes = 6`, `RefreshInterval = "5m0s"`} {
+	for _, value := range []string{`Listen = "127.0.0.1:8939"`, `MetricsListen = "127.0.0.1:8940"`, `AdvertiseNodes = true`, `AdvertiseRunners = true`, `MaxFailedRefreshes = 6`, `RefreshInterval = "5m0s"`, `MaxBody = 3145728`} {
 		require.Contains(t, out, value)
 	}
 	configDir := filepath.Join(os.Getenv("HOME"), ".lpData", "offchain", "discovery")
 	require.NoError(t, os.MkdirAll(configDir, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("RefreshInterval = '1m'\nAdvertiseNodes = false\nAdvertiseRunners = false\nMaxFailedRefreshes = 0\nNodes = ['https://child.example']\nGrants = ['127.0.0.1']\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("RefreshInterval = '1m'\nAdvertiseNodes = false\nAdvertiseRunners = false\nMaxFailedRefreshes = 0\nMaxBody = 6291456\nNodes = ['https://child.example']\nGrants = ['127.0.0.1']\n"), 0600))
 	out, err = execute(t, "--print-config")
 	require.NoError(t, err)
-	for _, value := range []string{`RefreshInterval = "1m0s"`, "AdvertiseNodes = false", "AdvertiseRunners = false", "MaxFailedRefreshes = 0", `Nodes = ["https://child.example"]`, `Grants = ["127.0.0.1"]`} {
+	for _, value := range []string{`RefreshInterval = "1m0s"`, "AdvertiseNodes = false", "AdvertiseRunners = false", "MaxFailedRefreshes = 0", "MaxBody = 6291456", `Nodes = ["https://child.example"]`, `Grants = ["127.0.0.1"]`} {
 		require.Contains(t, out, value)
 	}
 	t.Setenv("LIVEPEER_DISCOVERY_REFRESH_INTERVAL", "2m")
@@ -108,6 +108,13 @@ func TestDiscoveryConfigDefaultsAndPrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out, `RefreshInterval = "3m0s"`)
 	require.Contains(t, out, "AdvertiseNodes = true")
+	t.Setenv("LIVEPEER_DISCOVERY_MAX_BODY", "8388608")
+	out, err = execute(t, "--print-config")
+	require.NoError(t, err)
+	require.Contains(t, out, "MaxBody = 8388608")
+	out, err = execute(t, "--max-body=1048576", "--print-config")
+	require.NoError(t, err)
+	require.Contains(t, out, "MaxBody = 1048576")
 	out, err = execute(t, "--listen=unsafe@[::]:8939", "--metrics-listen=unsafe@0.0.0.0:8940", "--print-config")
 	require.NoError(t, err)
 	require.Contains(t, out, `Listen = "unsafe@[::]:8939"`)
@@ -119,7 +126,7 @@ func TestDiscoveryConfigDefaultsAndPrecedence(t *testing.T) {
 
 func TestDiscoveryInvalidConfig(t *testing.T) {
 	for _, args := range [][]string{
-		{"--refresh-interval=0"}, {"--max-failed-refreshes=-1"}, {"--grants=bad"},
+		{"--refresh-interval=0"}, {"--max-failed-refreshes=-1"}, {"--grants=bad"}, {"--max-body=-1"},
 		{"--metrics-listen="}, {"--metrics-listen=0.0.0.0:8940"},
 		{"--listen="}, {"--listen=[::]:8939"},
 		{"--nodes=ftp://child.example"}, {"--nodes=https://user:secret@child.example"},

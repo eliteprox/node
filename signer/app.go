@@ -57,6 +57,7 @@ type Params struct {
 	Orchestrators               []boa.Text[*url.URL] `name:"orchestrators" optional:"true"`
 	DiscoveryRefreshInterval    time.Duration        `default:"5m" descr:"Discovery inventory refresh interval"`
 	DiscoveryMaxFailedRefreshes int                  `default:"6" min:"0" descr:"Consecutive failed discovery refreshes before eviction"`
+	DiscoveryMaxBody            int                  `default:"3145728" min:"0" descr:"Largest discovery response to accept, in bytes; zero applies the 3 MiB default"`
 	DiscoveryGrants             []string             `name:"discovery-grants" optional:"true" descr:"Private discovery IP[:port] or CIDR grants"`
 
 	OrchestratorWebhook                *url.URL      `name:"orchestrator-webhook" optional:"true" secret:"true"`
@@ -89,6 +90,9 @@ func (p Params) discoveryURLs() []*url.URL {
 func (p Params) Validate() error {
 	if err := validateDiscoveryPolling(p.DiscoveryRefreshInterval, p.DiscoveryMaxFailedRefreshes); err != nil {
 		return err
+	}
+	if p.DiscoveryMaxBody < 0 {
+		return errors.New("--discovery-max-body must be nonnegative")
 	}
 	if p.Network != "" && p.ChainID == nil {
 		return errors.New("--network (or LIVEPEER_SIGNER_NETWORK) requires an explicit --chain-id and --controller-address for custom networks")
@@ -206,6 +210,9 @@ func serve(parent context.Context, p Params) error {
 		}
 	}
 	if err := service.SetDiscoveryPolling(p.DiscoveryRefreshInterval, p.DiscoveryMaxFailedRefreshes); err != nil {
+		return err
+	}
+	if err := service.SetDiscoveryMaxBody(p.DiscoveryMaxBody); err != nil {
 		return err
 	}
 	if err := service.SetDiscovery(p.discoveryURLs(), p.DiscoveryGrants...); err != nil {

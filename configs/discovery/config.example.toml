@@ -11,3 +11,4 @@ AdvertiseNodes = true
 AdvertiseRunners = true
 RefreshInterval = "5m"
 MaxFailedRefreshes = 6 # Zero evicts on the first failed refresh.
+MaxBody = 3145728      # Largest source response accepted, in bytes. Zero applies the 3 MiB default.

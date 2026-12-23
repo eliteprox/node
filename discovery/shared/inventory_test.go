@@ -76,8 +76,21 @@ func TestDecodeValidation(t *testing.T) {
 			require.Equal(t, test.count, count)
 		})
 	}
-	_, err := Read(strings.NewReader(strings.Repeat(" ", MaxBody+1)))
+	_, err := Read(strings.NewReader(strings.Repeat(" ", MaxBody+1)), 0)
 	require.Error(t, err)
+}
+
+func TestReadLimit(t *testing.T) {
+	body := strings.Repeat(" ", 64)
+	data, err := Read(strings.NewReader(body), 64)
+	require.NoError(t, err)
+	require.Len(t, data, 64)
+	_, err = Read(strings.NewReader(body), 63)
+	require.ErrorContains(t, err, "63 bytes")
+	// Zero applies the default MaxBody.
+	data, err = Read(strings.NewReader(body), 0)
+	require.NoError(t, err)
+	require.Len(t, data, len(body))
 }
 
 func TestDecodeOrchestrator(t *testing.T) {

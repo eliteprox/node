@@ -70,7 +70,9 @@ provided. For URLs with query parameters, see the
 [discovery source URL rules](discovery.md#sources-and-cache).
 
 It polls at startup and every `DiscoveryRefreshInterval` (positive, default `5m`).
-Inventory fetches have a five-second timeout and a 3 MiB limit. Failed polls retain
+Inventory fetches have a five-second timeout and a `DiscoveryMaxBody` byte limit
+(`--discovery-max-body`, default `3145728`, 3 MiB; `0` applies the same default).
+Failed polls retain
 the last inventory until `DiscoveryMaxFailedRefreshes` consecutive failures
 (default `6`, nonnegative) remove it; `0` evicts on the first failure. Recovered
 sources reappear on subsequent polls.

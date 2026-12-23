@@ -29,9 +29,12 @@ type Snapshot[R Runner] struct {
 // Collector polls complete discovery endpoints and retains per-source inventories.
 // Configure the client and failure limit before starting workers.
 type Collector[R Runner] struct {
-	Client         *http.Client
-	Logger         *slog.Logger
-	MaxFailures    int
+	Client      *http.Client
+	Logger      *slog.Logger
+	MaxFailures int
+	// MaxBody refuses a source response larger than this many bytes. Zero
+	// applies the default shared.MaxBody.
+	MaxBody        int
 	Observe        func(int, time.Duration, error)
 	mu             sync.Mutex
 	sources        []*Snapshot[R]
@@ -216,7 +219,7 @@ func (c *Collector[R]) fetch(ctx context.Context, endpoint string) ([]Entry[R], 
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("discovery source returned HTTP %d", resp.StatusCode)
 	}
-	data, err := Read(resp.Body)
+	data, err := Read(resp.Body, c.MaxBody)
 	if err != nil {
 		return nil, err
 	}

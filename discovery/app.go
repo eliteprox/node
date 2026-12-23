@@ -34,6 +34,7 @@ type Params struct {
 	AdvertiseRunners   bool                 `default:"true" descr:"Advertise collected runners"`
 	RefreshInterval    time.Duration        `default:"5m" descr:"Discovery inventory refresh interval"`
 	MaxFailedRefreshes int                  `default:"6" min:"0" descr:"Consecutive failed refreshes before eviction"`
+	MaxBody            int                  `default:"3145728" min:"0" descr:"Largest source response to accept, in bytes; zero applies the 3 MiB default"`
 	Grants             []string             `optional:"true" descr:"Private discovery IP[:port] or CIDR grants"`
 	PrintConfig        bool                 `optional:"true" boa:"noconfig,noenv" descr:"Print TOML configuration"`
 	Dump               bool                 `optional:"true" boa:"noconfig,noenv" descr:"Query discovery sources once, print JSON inventory, and exit"`
@@ -67,6 +68,7 @@ func Root(out, errOut io.Writer) *cobra.Command {
 					"Nodes": &nodes, "Grants": &p.Grants,
 					"AdvertiseNodes": &p.AdvertiseNodes, "AdvertiseRunners": &p.AdvertiseRunners,
 					"RefreshInterval": &p.RefreshInterval, "MaxFailedRefreshes": &p.MaxFailedRefreshes,
+					"MaxBody": &p.MaxBody,
 				})
 			}
 			if p.Dump {

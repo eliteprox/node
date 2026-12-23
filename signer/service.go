@@ -101,7 +101,7 @@ func (s *Service) SetDiscovery(orchestrators []*url.URL, grants ...string) error
 		return checkRedirect(req, via)
 	}
 	s.collector.Close()
-	s.collector = &discovery.Collector[discoveredRunner]{Client: client, MaxFailures: s.collector.MaxFailures, Observe: s.metrics.Discovery}
+	s.collector = &discovery.Collector[discoveredRunner]{Client: client, MaxFailures: s.collector.MaxFailures, MaxBody: s.collector.MaxBody, Observe: s.metrics.Discovery}
 	if s.orchWebhook == nil {
 		s.collector.SetSources(urls)
 	} else if cached := s.orchWebhook.urls.Load(); cached != nil {
@@ -127,6 +127,17 @@ func (s *Service) SetDiscoveryPolling(interval time.Duration, maxFailedRefreshes
 		return err
 	}
 	s.discoveryInterval, s.collector.MaxFailures = interval, max(1, maxFailedRefreshes)
+	return nil
+}
+
+// SetDiscoveryMaxBody sets the largest discovery response the collector accepts,
+// in bytes. Zero applies the default shared.MaxBody (3 MiB). Configure before
+// starting workers.
+func (s *Service) SetDiscoveryMaxBody(maxBody int) error {
+	if maxBody < 0 {
+		return errors.New("discovery-max-body must be nonnegative")
+	}
+	s.collector.MaxBody = maxBody
 	return nil
 }
 

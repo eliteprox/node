@@ -111,6 +111,33 @@ func TestDiscoveryPollingValidation(t *testing.T) {
 	require.NoError(t, s.SetDiscoveryPolling(time.Minute, 0))
 }
 
+func TestSignerDiscoveryResponseLimit(t *testing.T) {
+	const body = `[{"address":"http://localhost:9000","runners":[{"url":"http://localhost:9000/app","app":"test","observed_at":"2026-01-01T00:00:00Z"}]}]`
+	s := newService(nil)
+	defer s.Close()
+	sources := []*url.URL{testURL(t, "http://localhost:9000")}
+	transport := webhookTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	require.NoError(t, s.SetDiscovery(sources))
+	s.collector.Client.Transport = transport
+	// The default limit applies when none is configured: the body is far under it.
+	require.Equal(t, 200, discoveryResponse(s, "").Code)
+	// A negative limit is refused.
+	require.Error(t, s.SetDiscoveryMaxBody(-1))
+	// A lowered limit refuses the same body on the next fetch.
+	require.NoError(t, s.SetDiscoveryMaxBody(64))
+	require.NoError(t, s.SetDiscovery(sources, "127.0.0.1"))
+	s.collector.Client.Transport = transport
+	require.Equal(t, 503, discoveryResponse(s, "").Code)
+	// A raised limit accepts it again, and a reconfiguration carries the limit across.
+	require.NoError(t, s.SetDiscoveryMaxBody(4096))
+	require.NoError(t, s.SetDiscovery(sources, "127.0.0.1"))
+	require.Equal(t, 4096, s.collector.MaxBody)
+	s.collector.Client.Transport = transport
+	require.Equal(t, 200, discoveryResponse(s, "").Code)
+}
+
 func TestDiscoveryPollingOutlivesRequestDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newService(nil)

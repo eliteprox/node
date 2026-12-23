@@ -17,6 +17,7 @@ KeystorePasswordFile = "/run/secrets/livepeer-signer-keystore-password"
 Orchestrators = []
 DiscoveryRefreshInterval = "5m"
 DiscoveryMaxFailedRefreshes = 6
+DiscoveryMaxBody = 3145728 # Largest discovery response accepted, in bytes. Zero applies the 3 MiB default.
 
 # Optional discovery webhook; overrides Orchestrators. See docs/signer.md.
 # OrchestratorWebhookFile = "/run/secrets/livepeer-signer-orchestrator-url"

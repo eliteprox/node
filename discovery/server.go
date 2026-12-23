@@ -45,6 +45,9 @@ func NewServer(p Params, logger *slog.Logger) (*Server, error) {
 	if p.MaxFailedRefreshes < 0 {
 		return nil, errors.New("--max-failed-refreshes must be nonnegative")
 	}
+	if p.MaxBody < 0 {
+		return nil, errors.New("--max-body must be nonnegative")
+	}
 	endpoints := make([]*url.URL, 0, len(p.Nodes))
 	for _, node := range p.Nodes {
 		endpoint, err := discovery.StaticEndpoint(node.Value)
@@ -64,7 +67,7 @@ func NewServer(p Params, logger *slog.Logger) (*Server, error) {
 	s := &Server{metrics: metrics, logger: logger.With("component", "discovery"), mux: http.NewServeMux(),
 		hasSources: len(endpoints) > 0, interval: p.RefreshInterval,
 		advertiseNodes: p.AdvertiseNodes, advertiseRunners: p.AdvertiseRunners,
-		collector: &discovery.Collector[discoveryRunner]{Client: client, MaxFailures: max(1, p.MaxFailedRefreshes), Logger: logger.With("component", "discovery"), Observe: metrics.Discovery}}
+		collector: &discovery.Collector[discoveryRunner]{Client: client, MaxFailures: max(1, p.MaxFailedRefreshes), MaxBody: p.MaxBody, Logger: logger.With("component", "discovery"), Observe: metrics.Discovery}}
 	s.collector.SetSources(endpoints)
 	s.mux.HandleFunc("GET /discovery", s.discovery)
 	metrics.Snapshot(s.collector.CollectMetrics)
@@ -107,8 +110,12 @@ func (s *Server) discoveryBody(ctx context.Context, gpu *discovery.GPUFilter) ([
 		return nil, fmt.Errorf("cannot encode discovery inventory: %w", err)
 	}
 	body = append(body, '\n')
-	if len(body) > discovery.MaxBody {
-		s.logger.WarnContext(ctx, "discovery response exceeds signer size limit", "response_bytes", len(body), "max_bytes", discovery.MaxBody)
+	maxBytes := s.collector.MaxBody
+	if maxBytes <= 0 {
+		maxBytes = discovery.MaxBody
+	}
+	if len(body) > maxBytes {
+		s.logger.WarnContext(ctx, "discovery response exceeds signer size limit", "response_bytes", len(body), "max_bytes", maxBytes)
 	}
 	return body, nil
 }
