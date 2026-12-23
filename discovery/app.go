@@ -142,8 +142,14 @@ func Serve(parent context.Context, p Params, logOut io.Writer) (result error) {
 	defer metricsListener.Close()
 	metrics := http.NewServeMux()
 	metrics.Handle("GET /metrics", app.metrics.Handler())
+	// The health endpoints also answer on the public listener: a platform
+	// healthcheck probes the app's own port, and the served inventory is too
+	// large for a healthcheck response. The metrics listener stays loopback.
 	for path, body := range map[string]string{"/healthz": "ok\n", "/readyz": "ready\n"} {
 		metrics.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		})
+		app.mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, body)
 		})
 	}
