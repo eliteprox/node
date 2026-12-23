@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -82,7 +83,13 @@ func Read(body io.Reader, maxBytes int) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxBody
 	}
-	data, err := io.ReadAll(io.LimitReader(body, int64(maxBytes)+1))
+	// Read one byte past the limit to detect an oversized response, unless the
+	// limit is already the largest readable size.
+	readLimit := int64(maxBytes)
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(body, readLimit))
 	if err != nil || len(data) > maxBytes {
 		return nil, fmt.Errorf("discovery response unreadable or exceeds %d bytes", maxBytes)
 	}

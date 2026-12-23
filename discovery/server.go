@@ -110,12 +110,11 @@ func (s *Server) discoveryBody(ctx context.Context, gpu *discovery.GPUFilter) ([
 		return nil, fmt.Errorf("cannot encode discovery inventory: %w", err)
 	}
 	body = append(body, '\n')
-	maxBytes := s.collector.MaxBody
-	if maxBytes <= 0 {
-		maxBytes = discovery.MaxBody
-	}
-	if len(body) > maxBytes {
-		s.logger.WarnContext(ctx, "discovery response exceeds signer size limit", "response_bytes", len(body), "max_bytes", maxBytes)
+	// Signers read this response, so warn against their default limit rather
+	// than this service's MaxBody: a signer keeps the default unless its own
+	// DiscoveryMaxBody is raised to match.
+	if len(body) > discovery.MaxBody {
+		s.logger.WarnContext(ctx, "discovery response exceeds default signer size limit; raise DiscoveryMaxBody on signers that read it", "response_bytes", len(body), "max_bytes", discovery.MaxBody)
 	}
 	return body, nil
 }

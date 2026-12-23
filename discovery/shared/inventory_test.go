@@ -2,6 +2,7 @@ package shared
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"testing"
@@ -89,6 +90,10 @@ func TestReadLimit(t *testing.T) {
 	require.ErrorContains(t, err, "63 bytes")
 	// Zero applies the default MaxBody.
 	data, err = Read(strings.NewReader(body), 0)
+	require.NoError(t, err)
+	require.Len(t, data, len(body))
+	// The largest limit reads the whole body rather than overflowing.
+	data, err = Read(strings.NewReader(body), math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, data, len(body))
 }

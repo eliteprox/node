@@ -61,9 +61,9 @@ discovery has no public identity of its own. See the
 [HTTP reference](http-api.md#discovery-http) for the format and duplicate runner
 rules. `AdvertiseNodes` and `AdvertiseRunners` default to `true`; disabling either
 omits the metadata entry or runner entries, respectively. Disabling both returns
-`[]` and stops collection. Oversized responses are served with a warning, but
-signers reject responses larger than their `DiscoveryMaxBody` limit (3 MiB by
-default).
+`[]` and stops collection. Responses larger than 3 MiB are served with a
+warning, whatever `MaxBody` is: signers reject them unless their own
+`DiscoveryMaxBody` is raised to match.
 
 Add `gpu` to return only runners with a matching GPU name, for example
 `GET /discovery?gpu=H100`. It matches as the signer's filter does; see

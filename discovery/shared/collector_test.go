@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -102,6 +103,10 @@ func TestCollectorCustomResponseLimit(t *testing.T) {
 	body = "[]"
 	c.Refresh(t.Context(), false)
 	require.Len(t, c.Snapshots(), 1, "an empty inventory is under any limit")
+	c.MaxBody = math.MaxInt
+	body = envelope(candidate("1999-01-01T00:00:00Z"))
+	c.Refresh(t.Context(), false)
+	require.Len(t, c.Snapshots()[0].Entries, 1, "the largest limit still accepts a valid inventory")
 }
 
 func TestCollectorSourceChangesDuringRefresh(t *testing.T) {

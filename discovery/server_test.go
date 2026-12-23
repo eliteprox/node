@@ -464,9 +464,13 @@ func TestDiscoveryDumpOutputErrors(t *testing.T) {
 	}
 }
 
+// The served inventory is warned about against the signers' default limit, even
+// when this service reads its sources under a raised MaxBody.
 func TestDiscoveryDumpOversizedOutput(t *testing.T) {
 	var logs, out bytes.Buffer
-	s, err := NewServer(discoveryTestParams(t, "https://a.example", "https://b.example"), slog.New(slog.NewTextHandler(&logs, nil)))
+	params := discoveryTestParams(t, "https://a.example", "https://b.example")
+	params.MaxBody = 4 * discovery.MaxBody
+	s, err := NewServer(params, slog.New(slog.NewTextHandler(&logs, nil)))
 	require.NoError(t, err)
 	defer s.Close()
 	s.collector.Client.Transport = discoveryRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -476,12 +480,11 @@ func TestDiscoveryDumpOversizedOutput(t *testing.T) {
 	require.NoError(t, s.dump(t.Context(), &out))
 	require.Greater(t, out.Len(), discovery.MaxBody)
 	require.True(t, json.Valid(out.Bytes()))
-	require.Contains(t, logs.String(), "discovery response exceeds signer size limit")
+	require.Contains(t, logs.String(), "discovery response exceeds default signer size limit")
 }
 
 // A configured MaxBody lowers the limit source responses are read under: one
-// source answer is refused while another under the limit is kept, and the served
-// inventory is not warned about.
+// source answer is refused while another under the limit is kept.
 func TestDiscoveryConfiguredResponseLimit(t *testing.T) {
 	params := discoveryTestParams(t, "https://a.example", "https://b.example")
 	params.MaxBody = 1 << 20
@@ -502,7 +505,7 @@ func TestDiscoveryConfiguredResponseLimit(t *testing.T) {
 	require.True(t, json.Valid(out.Bytes()))
 	require.Contains(t, out.String(), "https://b.example/discovery", "the source under the configured limit is kept")
 	require.NotContains(t, out.String(), "https://a.example/discovery", "the source over the configured limit is refused")
-	require.NotContains(t, logs.String(), "exceeds signer size limit", "the served inventory is under the configured limit")
+	require.NotContains(t, logs.String(), "exceeds default signer size limit", "the served inventory is under the signers' default limit")
 }
 
 func mustURL(t *testing.T, raw string) *url.URL {
